@@ -133,6 +133,20 @@ print(receipt["assurance"]["level"])    # "verified"
 print(receipt["assurance"]["reasons"])  # what drove the verdict
 ```
 
+### With the command-line tool
+
+```bash
+pip install -e cli/
+export GCON_API_KEY="gcon_..."
+export GCON_URL="<your GCON service URL>"
+
+gcon run --dry-run -- echo hello   # show what would be submitted, sends nothing
+gcon run -- echo hello             # submit, wait, print the receipt
+gcon receipt <job_id>
+```
+
+You still need a worker first (see step 2 above). `gcon run` exits with a code you can use in scripts and CI, and `gcon shadow` runs your own command as usual and compares it with a GCON copy without ever changing your result. There is also a GitHub Action. See [cli/README.md](cli/README.md).
+
 ## What a receipt looks like
 
 Abridged. Values are illustrative.
@@ -231,13 +245,13 @@ Usage and invoices are readable through the API (`/billing/usage`, `/billing/inv
 
 ## Status
 
-Alpha. SDK version 1.0.0. Interfaces may change.
+Alpha. SDK version 1.0.0, command-line tool version 0.2.0. Interfaces may change.
 
 Proof, independent proof of what happened on a job, is not available yet. Nothing on your jobs depends on it. Every successful job still has a receipt and checks. Today a receipt is signed evidence of what the node reported, and GCON re-checks it on every read.
 
 ## Documentation
 
-[API reference](docs/API.md) · [Python SDK](sdk/README.md) · [Security](SECURITY.md)
+[API reference](docs/API.md) · [Python SDK](sdk/README.md) · [Command-line tool](cli/README.md) · [Security](SECURITY.md)
 
 ## Security
 
