@@ -764,6 +764,10 @@ except GconAPIError as e:
     print(e.status_code, e.detail)
 ```
 
+### Command-line tool
+
+`cli/` is a small command-line client (`gcon run`, `gcon shadow`, `gcon receipt`, plus a GitHub Action) for the same API. It calls only `POST /jobs`, `GET /jobs/{id}` and `GET /receipts/{id}`, sends an `Idempotency-Key` on submit, and sends `confirm_rerun` only when you pass `--rerun`. It maps API answers to exit codes: `409 duplicate_job` and `400`/`422` to 3, `401`/`403`/`429` and a `409` that reports `workers_needed` to 4. See [`cli/README.md`](../cli/README.md).
+
 ---
 
 ## Verification
