@@ -1,0 +1,25 @@
+# .github/workflows/gcon.yml in the customer's repo.
+name: gcon-receipt
+on: [push]
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4            # pin to a full commit SHA in real use
+      # Pin this to a full commit SHA of the gcon-rebuild repo (the action is its cli/ folder), not a branch or tag.
+      - uses: YOUR-ORG/gcon-rebuild/cli@FULL_COMMIT_SHA
+        with:
+          api-key: ${{ secrets.GCON_API_KEY }}
+          file: gcon.yaml
+          require-verified: "false"
+
+  # Alternative: shadow mode. Your normal step runs unchanged; GCON never affects the result.
+  shadow:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: YOUR-ORG/gcon-rebuild/cli@FULL_COMMIT_SHA
+        with:
+          mode: shadow
+          api-key: ${{ secrets.GCON_API_KEY }}
+          command: python eval.py --split test

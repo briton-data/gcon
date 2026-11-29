@@ -1,0 +1,11 @@
+# Works with the GCON API today. Fields for image, code, inputs, secrets and network
+# are in the integration spec but are rejected by this CLI until the API supports them.
+version: 1
+name: nightly-eval
+command: python eval.py --split test
+resources:
+  gpu: true
+  min_vram_gb: 24
+verify:
+  replicas: 2
+  tolerance: 0.02

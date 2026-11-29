@@ -1,0 +1,68 @@
+name: GCON run
+description: Run a job on GCON from CI and gate the build on the receipt verdict.
+inputs:
+  api-key:
+    description: GCON API key. Pass it from a repository secret.
+    required: true
+  mode:
+    description: "run (submit and wait) or shadow (run your command as usual, compare with a GCON copy; never fails the build)"
+    default: run
+  file:
+    description: Spec file for mode run.
+    default: gcon.yaml
+  command:
+    description: Command to run instead of a spec file (required for mode shadow).
+    default: ""
+  fail-on:
+    description: Verdicts that fail the step (mode run).
+    default: "disputed,invalid,attestation_mismatch,policy_violation"
+  require-verified:
+    description: "true to fail unless the verdict is exactly 'verified' (mode run)."
+    default: "false"
+  url:
+    description: GCON base URL.
+    default: ""
+outputs:
+  job_id:
+    description: The GCON job id.
+    value: ${{ steps.gcon.outputs.job_id }}
+  receipt_id:
+    description: The receipt id.
+    value: ${{ steps.gcon.outputs.receipt_id }}
+  verdict:
+    description: The assurance verdict, for example verified or disputed.
+    value: ${{ steps.gcon.outputs.verdict }}
+runs:
+  using: composite
+  steps:
+    - id: gcon
+      shell: bash
+      env:
+        GCON_API_KEY: ${{ inputs.api-key }}
+        GCON_URL: ${{ inputs.url }}
+        IN_MODE: ${{ inputs.mode }}
+        IN_FILE: ${{ inputs.file }}
+        IN_COMMAND: ${{ inputs.command }}
+        IN_FAIL_ON: ${{ inputs.fail-on }}
+        IN_REQUIRE: ${{ inputs.require-verified }}
+      run: |
+        set -euo pipefail
+        # Inputs reach the shell only through env vars (never interpolated into the script).
+        python3 -m venv "$RUNNER_TEMP/gcon-venv"
+        "$RUNNER_TEMP/gcon-venv/bin/pip" install --quiet "${{ github.action_path }}"
+        [ -z "$GCON_URL" ] && unset GCON_URL
+        G="$RUNNER_TEMP/gcon-venv/bin/gcon"
+        # Split the command into words WITHOUT executing it (no eval, no shell expansion).
+        split() { python3 -c 'import shlex,sys; print("\n".join(shlex.split(sys.argv[1])))' "$1"; }
+        if [ "$IN_MODE" = "shadow" ]; then
+          [ -n "$IN_COMMAND" ] || { echo "mode shadow needs 'command'"; exit 3; }
+          mapfile -t ARGV < <(split "$IN_COMMAND")
+          exec "$G" shadow -- "${ARGV[@]}"
+        fi
+        args=(run --fail-on "$IN_FAIL_ON")
+        [ "$IN_REQUIRE" = "true" ] && args+=(--require-verified)
+        if [ -n "$IN_COMMAND" ]; then
+          mapfile -t ARGV < <(split "$IN_COMMAND")
+          exec "$G" "${args[@]}" -- "${ARGV[@]}"
+        fi
+        exec "$G" "${args[@]}" -f "$IN_FILE"
