@@ -50,8 +50,12 @@ def _wait(pred, timeout=8.0):
 def test_every_route_documents_a_json_response_schema(env):
     _, app, _ = env
     missing = []
+    # An output file is downloaded as raw bytes (whatever the job wrote), so it has no JSON response schema.
+    raw_downloads = {("get", "/jobs/{job_id}/outputs/{file_path}")}
     for path, operations in app.openapi()["paths"].items():
         for method, op in operations.items():
+            if (method, path) in raw_downloads:
+                continue
             schema = op["responses"].get("200", {}).get("content", {}).get("application/json", {}).get("schema")
             if not schema:
                 missing.append(f"{method.upper()} {path}")

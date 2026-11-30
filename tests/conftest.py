@@ -22,6 +22,13 @@ def _trusted_sandbox_policy_for_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _code_and_output_files_go_to_a_temporary_directory(monkeypatch, tmp_path_factory):
+    """Uploaded code bundles and job output files live under GCON_CODE_STORE_DIR. A test must never write them into
+    the working directory (data/), so every test gets its own."""
+    monkeypatch.setenv("GCON_CODE_STORE_DIR", str(tmp_path_factory.mktemp("code_store")))
+
+
+@pytest.fixture(autouse=True)
 def _mock_payment_provider_for_tests(monkeypatch):
     """Production defaults to invoicing by hand (invoices are issued, not charged). The payment tests exercise the mock
     provider, so the suite selects it; tests of the default itself remove the variable (see tests/billing/test_invoice_by_hand.py)."""

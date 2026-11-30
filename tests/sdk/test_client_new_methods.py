@@ -44,6 +44,26 @@ def _free_tcp_port():
 IDS = {}
 
 
+@pytest.fixture(autouse=True)
+def _every_submission_carries_code(monkeypatch):
+    """A job needs a code bundle now; most tests here are not about the code, so submit_job uploads a tiny one
+    through the real upload_code_bundle() unless the test passes its own."""
+    import io
+    import zipfile
+
+    real_submit = GconClient.submit_job
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("main.py", "print('test bundle')\n")
+
+    def submit_with_code(self, *args, **kwargs):
+        if "code_bundle" not in kwargs:
+            kwargs["code_bundle"] = self.upload_code_bundle(buf.getvalue())["code_bundle"]
+        return real_submit(self, *args, **kwargs)
+
+    monkeypatch.setattr(GconClient, "submit_job", submit_with_code)
+
+
 def _submit(client, label, command):
     """The client's first argument is only a label now; GCON returns the real id."""
     result = client.submit_job(label, command)
@@ -272,3 +292,20 @@ def test_a_repeated_command_needs_confirm_rerun(live_server):
         client.submit_job("second", "sleep 7")
     assert refused.value.status_code == 409
     assert client.submit_job("third", "sleep 7", confirm_rerun=True)["job_id"]
+
+
+def test_upload_code_bundle_takes_bytes_or_a_path_and_a_job_needs_the_hash(live_server, tmp_path):
+    import zipfile
+
+    client, _org_id = _signup_and_client(live_server)
+    path = tmp_path / "code.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("train.py", "print(1)")
+    from_path = client.upload_code_bundle(str(path))
+    from_bytes = client.upload_code_bundle(path.read_bytes())
+    assert from_path == from_bytes and from_path["files"] == 1 and len(from_path["code_bundle"]) == 64
+    assert client.submit_job("x", "python train.py", code_bundle=from_path["code_bundle"])["job_id"]
+    # the server itself refuses a command with no code (the autouse shim only fills one in through submit_job)
+    with pytest.raises(GconAPIError) as err:
+        client._request("POST", "/jobs", json={"command": "python train.py", "confirm_rerun": True})
+    assert err.value.status_code == 400
