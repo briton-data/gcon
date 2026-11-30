@@ -19,7 +19,7 @@ Hand-written guides are listed under *Docs*. Start with `docs/WORKERS_AND_ENROLL
 
 ## Customer API routes (organization API key)
 
-42 routes. Scopes used: `Submit workflows`, `View monitoring`.
+45 routes. Scopes used: `Submit workflows`, `View monitoring`.
 
 | Method | Path | Summary |
 |---|---|---|
@@ -41,6 +41,7 @@ Hand-written guides are listed under *Docs*. Start with `docs/WORKERS_AND_ENROLL
 | GET | `/callback-secret` | Whether your organization has a callback signing secret |
 | POST | `/callback-secret` | Create or rotate your organization's callback signing secret |
 | GET | `/cluster` | Get current cluster state |
+| POST | `/code-bundles` | Upload the code a job will run |
 | GET | `/enroll/ca` | The coordinator's CA certificate and its fingerprint (public) |
 | GET | `/health` | Get overall cluster health |
 | GET | `/jobs` | List all jobs |
@@ -49,6 +50,8 @@ Hand-written guides are listed under *Docs*. Start with `docs/WORKERS_AND_ENROLL
 | GET | `/jobs/{job_id}` | Get a single job by id |
 | GET | `/jobs/{job_id}/attempts` | Durable dispatch-attempt history for a job |
 | POST | `/jobs/{job_id}/cancel` | Cancel a queued or running job |
+| GET | `/jobs/{job_id}/outputs` | List the output files a job wrote |
+| GET | `/jobs/{job_id}/outputs/{file_path:path}` | Download one output file |
 | POST | `/jobs/{job_id}/retry` | Retry a failed or stuck-pending job |
 | GET | `/metrics` | Get aggregate node and job metrics |
 | GET | `/nodes` | List all registered nodes |
@@ -314,6 +317,10 @@ Lease events (published by name): `WORKER_HELD`, `WORKER_LEASE_ENDED`, `WORKER_L
 - `GCON_BILLING_MAX_JOB_SECONDS` — `src/gcon/billing/invoicing.py`
 - `GCON_CA_CERT_B64` — `scripts/bulk_provision_workers.py`, `scripts/run_worker.py`
 - `GCON_CA_FINGERPRINT` — `scripts/run_worker.py`
+- `GCON_CODE_BUNDLE_MAX_BYTES` — `src/gcon/execution/code_bundle.py`
+- `GCON_CODE_BUNDLE_MAX_FILES` — `src/gcon/execution/code_bundle.py`
+- `GCON_CODE_BUNDLE_MAX_UNPACKED_BYTES` — `src/gcon/execution/code_bundle.py`
+- `GCON_CODE_STORE_DIR` — `src/gcon/cluster/code_store.py`
 - `GCON_CONTROL_PLANE_DATABASE_URL` — `src/gcon/config.py`, `src/gcon/persistence/control_plane.py`, `src/gcon/persistence/durability.py`
 - `GCON_CONTROL_PLANE_DB_PATH` — `scripts/create_enroll_token.py`, `src/gcon/config.py`, `src/gcon/persistence/db.py`
 - `GCON_COORDINATOR_ADDRESS` — `scripts/bulk_provision_workers.py`, `scripts/run_worker.py`
@@ -355,6 +362,8 @@ Lease events (published by name): `WORKER_HELD`, `WORKER_LEASE_ENDED`, `WORKER_L
 - `GCON_JOB_DOCKER_PIDS_LIMIT` — `src/gcon/execution/agent.py`
 - `GCON_JOB_DOCKER_USER` — `src/gcon/execution/agent.py`
 - `GCON_JOB_IO_ROOT` — `src/gcon/execution/docker_executor.py`
+- `GCON_JOB_OUTPUT_MAX_BYTES` — `src/gcon/cluster/code_store.py`
+- `GCON_JOB_OUTPUT_MAX_FILES` — `src/gcon/cluster/code_store.py`
 - `GCON_JOB_RUN_AS_USER` — `scripts/run_worker.py`, `src/gcon/execution/agent.py`
 - `GCON_LEASE_IDLE_MINUTES` — `src/gcon/cluster/worker_leases.py`
 - `GCON_LEASE_SANITIZE_TIMEOUT_SECONDS` — `src/gcon/cluster/worker_leases.py`
@@ -378,6 +387,7 @@ Lease events (published by name): `WORKER_HELD`, `WORKER_LEASE_ENDED`, `WORKER_L
 - `GCON_MOCK_PAYMENTS_ALWAYS_FAIL` — `src/gcon/billing/providers.py`
 - `GCON_NODE_ID` — `scripts/bulk_provision_workers.py`, `scripts/run_worker.py`
 - `GCON_ORG_ID` — `scripts/run_worker.py`
+- `GCON_OUTPUT_DIR` — `src/gcon/api/api_v1.py`, `src/gcon/execution/docker_executor.py`
 - `GCON_OWNER_EMAIL` — `src/gcon/management/management_layer.py`
 - `GCON_OWNER_NAME` — `src/gcon/management/management_layer.py`
 - `GCON_OWNER_PASSWORD` — `scripts/benchmark.py`, `scripts/ci_bootstrap_key.py`, `scripts/gen_codemap.py`, `src/gcon/management/management_layer.py`
@@ -434,18 +444,18 @@ Lease events (published by name): `WORKER_HELD`, `WORKER_LEASE_ENDED`, `WORKER_L
 ## Tests
 
 - `tests/` (3): `test_benchmarks_still_run.py`, `test_codemap_current.py`, `test_gcon.py`
-- `tests/api/` (34): `test_abuse_controls.py`, `test_account_routes.py`, `test_api_cors_retry_after.py`, `test_api_rate_limit.py`, `test_artifact_scoping.py`, `test_billing_routes.py`, `test_cancel_pending_job.py`, `test_clear_jobs.py`, `test_cluster_metrics_scoping.py`, `test_command_meaning.py`, `test_command_rules_api.py`, `test_customer_auth_flow.py`, `test_duplicate_job_guard.py`, `test_enroll_ca_route.py`, `test_evicted_lookups_and_limits.py`, `test_health_is_scoped.py`, `test_job_and_receipt_filters.py`, `test_job_attempts_route.py`, `test_job_cancel_retry_org_isolation.py`, `test_job_submission_idempotency.py`, `test_login_hardening.py`, `test_node_enrollment_history.py`, `test_openapi_contract.py`, `test_org_required.py`, `test_password_reset_email.py`, `test_plans_api.py`, `test_policy_rejection_http.py`, `test_receipts_org_isolation.py`, `test_server_minted_job_ids.py`, `test_shared_pool_route.py`, `test_staff_plan_routes.py`, `test_verify_and_callback.py`, `test_worker_gate.py`, `test_worker_lease_routes.py`
+- `tests/api/` (35): `test_abuse_controls.py`, `test_account_routes.py`, `test_api_cors_retry_after.py`, `test_api_rate_limit.py`, `test_artifact_scoping.py`, `test_billing_routes.py`, `test_cancel_pending_job.py`, `test_clear_jobs.py`, `test_cluster_metrics_scoping.py`, `test_code_bundles_api.py`, `test_command_meaning.py`, `test_command_rules_api.py`, `test_customer_auth_flow.py`, `test_duplicate_job_guard.py`, `test_enroll_ca_route.py`, `test_evicted_lookups_and_limits.py`, `test_health_is_scoped.py`, `test_job_and_receipt_filters.py`, `test_job_attempts_route.py`, `test_job_cancel_retry_org_isolation.py`, `test_job_submission_idempotency.py`, `test_login_hardening.py`, `test_node_enrollment_history.py`, `test_openapi_contract.py`, `test_org_required.py`, `test_password_reset_email.py`, `test_plans_api.py`, `test_policy_rejection_http.py`, `test_receipts_org_isolation.py`, `test_server_minted_job_ids.py`, `test_shared_pool_route.py`, `test_staff_plan_routes.py`, `test_verify_and_callback.py`, `test_worker_gate.py`, `test_worker_lease_routes.py`
 - `tests/billing/` (6): `test_billing_hardening.py`, `test_invoicing.py`, `test_invoicing_preview.py`, `test_plan_fee_and_included_usage.py`, `test_plan_terms_at_period_start.py`, `test_stripe_hosted_invoices.py`
-- `tests/cluster/` (27): `test_assurance_integration.py`, `test_concurrency_cap_race.py`, `test_coordinator_full.py`, `test_job_rules.py`, `test_job_runner_guard.py`, `test_job_verification.py`, `test_live_gpu_pipeline.py`, `test_max_job_attempts.py`, `test_org_isolation.py`, `test_quarantine.py`, `test_queue_wait_and_replicated_restore.py`, `test_replicated_stale_attempt.py`, `test_restart_recovery.py`, `test_sandbox_boundary.py`, `test_sandbox_policy.py`, `test_scheduler_log_flood.py`, `test_scheduler_no_eligible_node.py`, `test_shared_pool.py`, `test_submission_policy_gate.py`, `test_telemetry_lifecycle.py`, `test_untrusted_input_cannot_break_dispatch.py`, `test_worker_leases.py`, `test_worker_lost_mid_job.py`, `test_worker_overview.py`, `test_workflow_cap_and_size_and_idempotency.py`, `test_workflow_orchestration.py`, `test_workflow_plan_rules_up_front.py`
+- `tests/cluster/` (28): `test_assurance_integration.py`, `test_code_store.py`, `test_concurrency_cap_race.py`, `test_coordinator_full.py`, `test_job_rules.py`, `test_job_runner_guard.py`, `test_job_verification.py`, `test_live_gpu_pipeline.py`, `test_max_job_attempts.py`, `test_org_isolation.py`, `test_quarantine.py`, `test_queue_wait_and_replicated_restore.py`, `test_replicated_stale_attempt.py`, `test_restart_recovery.py`, `test_sandbox_boundary.py`, `test_sandbox_policy.py`, `test_scheduler_log_flood.py`, `test_scheduler_no_eligible_node.py`, `test_shared_pool.py`, `test_submission_policy_gate.py`, `test_telemetry_lifecycle.py`, `test_untrusted_input_cannot_break_dispatch.py`, `test_worker_leases.py`, `test_worker_lost_mid_job.py`, `test_worker_overview.py`, `test_workflow_cap_and_size_and_idempotency.py`, `test_workflow_orchestration.py`, `test_workflow_plan_rules_up_front.py`
 - `tests/dashboard/` (3): `test_verify_pillar_metrics.py`, `test_websocket_hardening.py`, `test_workers_panel.py`
-- `tests/execution/` (13): `test_assurance.py`, `test_attestation_pinning.py`, `test_command_check.py`, `test_docker_executor.py`, `test_docker_hardening.py`, `test_docker_run_isolation.py`, `test_gpu_sampling.py`, `test_job_run_as_user.py`, `test_output_cap.py`, `test_replication_compare.py`, `test_sanitize_host.py`, `test_worker_identity.py`, `test_worker_script_secrets.py`
+- `tests/execution/` (15): `test_assurance.py`, `test_attestation_pinning.py`, `test_code_bundle.py`, `test_code_bundle_run.py`, `test_command_check.py`, `test_docker_executor.py`, `test_docker_hardening.py`, `test_docker_run_isolation.py`, `test_gpu_sampling.py`, `test_job_run_as_user.py`, `test_output_cap.py`, `test_replication_compare.py`, `test_sanitize_host.py`, `test_worker_identity.py`, `test_worker_script_secrets.py`
 - `tests/integration/` (1): `test_multiprocess_fault_injection.py`
 - `tests/management/` (20): `test_api_key_hashed_storage.py`, `test_clear_dashboard_noise.py`, `test_client_recent_jobs.py`, `test_customer_accounts.py`, `test_deleted_user_keys_and_request_writes.py`, `test_fleet_admin.py`, `test_login_limiter_per_account.py`, `test_owner_role_protection.py`, `test_password_persistence.py`, `test_plan_management.py`, `test_plans.py`, `test_request_limiter.py`, `test_session_and_audit_privacy.py`, `test_shared_pool_admin.py`, `test_shared_pool_switch.py`, `test_token_hashed_storage.py`, `test_user_update_fields.py`, `test_username_and_status.py`, `test_webhook_secret_not_exposed.py`, `test_worker_enrollment_controls.py`
 - `tests/monitoring/` (5): `test_logging.py`, `test_observability.py`, `test_overview_scope.py`, `test_scheduler_restart.py`, `test_scheduler_status.py`
 - `tests/persistence/` (11): `test_control_plane.py`, `test_durability_warnings.py`, `test_job_deletion_keeps_receipts.py`, `test_lease_race.py`, `test_node_enrollment_audit.py`, `test_node_registration_keeps_identity.py`, `test_on_node_disconnected.py`, `test_postgres_backend.py`, `test_volume_paths.py`, `test_webhook_secret_encryption.py`, `test_webhook_unreadable_secret_does_not_stall_delivery.py`
 - `tests/sdk/` (4): `test_client_billing.py`, `test_client_leases.py`, `test_client_new_methods.py`, `test_client_plan.py`
 - `tests/support/` (1): `test_utils.py`
-- `tests/transport/` (17): `test_config.py`, `test_control_and_enroll_hardening.py`, `test_coordinator_receipt_attempt_linking.py`, `test_enroll_inputs_and_audit.py`, `test_enroll_rpc.py`, `test_enroll_tls.py`, `test_enroll_token_limits.py`, `test_enroll_worker_cap.py`, `test_fleet_enroll_and_sanitize.py`, `test_grpc_tenancy.py`, `test_grpc_transport.py`, `test_local_transport.py`, `test_restart_recovery_late_completion.py`, `test_tls.py`, `test_url_safety.py`, `test_webhook_signing_and_callback_secret.py`, `test_worker_attestation.py`
+- `tests/transport/` (19): `test_code_bundle_job_flow.py`, `test_code_bundle_transfer.py`, `test_config.py`, `test_control_and_enroll_hardening.py`, `test_coordinator_receipt_attempt_linking.py`, `test_enroll_inputs_and_audit.py`, `test_enroll_rpc.py`, `test_enroll_tls.py`, `test_enroll_token_limits.py`, `test_enroll_worker_cap.py`, `test_fleet_enroll_and_sanitize.py`, `test_grpc_tenancy.py`, `test_grpc_transport.py`, `test_local_transport.py`, `test_restart_recovery_late_completion.py`, `test_tls.py`, `test_url_safety.py`, `test_webhook_signing_and_callback_secret.py`, `test_worker_attestation.py`
 
 ## Modules
 
@@ -485,6 +495,7 @@ Lease events (published by name): `WORKER_HELD`, `WORKER_LEASE_ENDED`, `WORKER_L
 ### `src/gcon/cluster/`
 
 - `autoscaler.py`
+- `code_store.py` — Where the coordinator keeps the files that travel with a job: code bundles going out to workers, and output
 - `communication.py` — CommunicationManager — the coordinator's single point of contact
 - `coordinator.py`
 - `leader_election.py` — LeaderElector — lease-based leader election for running more than one
@@ -513,6 +524,7 @@ Lease events (published by name): `WORKER_HELD`, `WORKER_LEASE_ENDED`, `WORKER_L
 - `agent.py` — GCON Agent - Executes AI workloads and monitors GPU execution.
 - `artifact_registry.py`
 - `assurance.py` — GCON Assurance Synthesis.
+- `code_bundle.py` — Code bundles: the customer's own code, uploaded to the coordinator as one zip file and run by a worker.
 - `command_check.py` — Checks on a job's command, so nonsense is turned away before it uses compute.
 - `docker_executor.py` — Docker-backed job isolation.
 - `hmac_keyring.py` — HmacKeyring — rotation-capable storage for the HMAC key(s) used to

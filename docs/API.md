@@ -187,11 +187,41 @@ the node isn't currently registered.
 |---|---|---|---|
 | `GET` | `/jobs` | `View monitoring` | List all jobs |
 | `GET` | `/jobs/{job_id}` | `View monitoring` | Get one job |
+| `POST` | `/code-bundles` | `Submit workflows` | Upload the code a job runs in |
 | `POST` | `/jobs` | `Submit workflows` | Submit a new job |
 | `POST` | `/jobs/{job_id}/cancel` | `Submit workflows` | Cancel a running job |
+| `GET` | `/jobs/{job_id}/outputs` | `View monitoring` | List the files a job wrote |
+| `GET` | `/jobs/{job_id}/outputs/{path}` | `View monitoring` | Download one of them |
 
 There is **no** `DELETE /jobs/{job_id}` — cancellation is a `POST` to a
 `/cancel` sub-path, not a `DELETE` on the job resource.
+
+#### `POST /code-bundles`
+
+A job is a command run **inside your code**, so the code is uploaded first. The request body is one zip file
+(`Content-Type: application/zip`); the response gives its sha256, which you send as `code_bundle` when you submit.
+
+```bash
+(cd my-project && zip -r ../code.zip . -x '.git/*')
+curl -X POST "$GCON_URL/api/v1/code-bundles" -H "Authorization: Bearer $GCON_API_KEY" \
+     -H "Content-Type: application/zip" --data-binary @code.zip
+# {"code_bundle": "9f2c…", "size": 1842, "files": 12}
+```
+
+- The bundle is stored for your organization only, under the hash of its bytes. Uploading the same bytes again
+  returns the same hash. A hash that is not one of your own bundles is refused at submission.
+- A worker pulls it from GCON itself (never from anywhere else) and checks the hash before it unpacks anything. It is
+  unpacked into `/work`, which is the job's working directory. The container still has no network.
+- Refused with `400`: not a zip, an entry with an absolute path, `..`, a backslash or a drive letter, a symbolic
+  link or anything that is not a plain file, an encrypted entry, a repeated name, an empty zip, too many files, or
+  too much once unpacked. `413`: larger than the size limit.
+- Limits (placeholders; set on the coordinator and on workers by environment variable): `GCON_CODE_BUNDLE_MAX_BYTES`
+  (50 MB), `GCON_CODE_BUNDLE_MAX_UNPACKED_BYTES` (200 MB), `GCON_CODE_BUNDLE_MAX_FILES` (10 000).
+- **Offline packages.** A bundle may carry wheels for the worker to install before your command runs:
+  `.gcon/requirements.txt` plus `.gcon/wheels/*.whl`. The worker runs
+  `pip install --no-index --find-links /work/.gcon/wheels -r /work/.gcon/requirements.txt`. The wheels must be built for the worker's
+  Python and platform (`python:3.12-slim`, `manylinux2014_x86_64` unless the operator changed
+  `GCON_JOB_DOCKER_IMAGE`), not for your own machine. `gcon run --wheels` does this for you.
 
 #### `POST /jobs`
 
@@ -200,9 +230,11 @@ There is **no** `DELETE /jobs/{job_id}` — cancellation is a `POST` to a
 {
   "client_reference": "my-job-001",
   "command": "python train.py --epochs 10",
-  "artifacts": ["model.pkl"]
+  "code_bundle": "9f2c…"
 }
 ```
+**`code_bundle` is required.** A command with no code is refused with `400`, so is a hash that is not one of your
+uploaded bundles. The command runs in `/work`, inside your code.
 **You do not choose the job's id.** GCON generates the canonical `job_id`
 (`job_<32 hex>`) and returns it; use the *returned* id for every later call.
 `client_reference` is your own label for the job (up to 128 printable
@@ -224,6 +256,7 @@ separate upload step.
 {
   "client_reference": "my-job-001",
   "command": "python train.py --epochs 10",
+  "code_bundle": "9f2c…",
   "artifacts": ["model.pkl"],
   "kind": "resourced",
   "requires": {"gpu": true, "min_vram_gb": 12, "min_cpu_cores": 4},
@@ -232,6 +265,9 @@ separate upload step.
   "callback_url": "https://example.com/gcon-webhook"
 }
 ```
+- `code_bundle`: the sha256 `POST /code-bundles` returned (required, see above). The same command over different code
+  is a different job: the duplicate check (`409 duplicate_job`) and `Idempotency-Key` both take the bundle into
+  account.
 - `kind`: `"command"` (default, unstructured), `"resourced"` (adds
   `requires`, matched against node capabilities at scheduling time), or
   `"staged"` (adds `stages`, a per-checkpoint progress contract the
@@ -268,9 +304,29 @@ scoped to your organization and survive restarts. Re-using a key for a
 *different* request (different command, kind, artifacts, ...) is a `422`;
 changing only `client_reference` is not a different request.
 
-**Errors:** `400` if the job can't be submitted (e.g. a policy rejection).
+**Errors:** `400` if the job can't be submitted (e.g. no `code_bundle`, a bundle that is not yours, a policy rejection).
 `401` for a missing/invalid/under-scoped key. `422` for a malformed body, a
 platform-only field, or an `Idempotency-Key` re-used for a different request.
+
+#### `GET /jobs/{job_id}/outputs`
+
+Anything the job writes to `/gcon_io/outputs` (the path is also in `$GCON_OUTPUT_DIR`) is sent back when it ends, even if it
+failed. The worker uploads before it reports the result, so the files are there when the job shows as finished.
+
+```json
+[ { "path": "results/metrics.json", "sha256": "ab12…", "size": 214 } ]
+```
+`GET /jobs/{job_id}/outputs/results/metrics.json` downloads one file (raw bytes). The list comes from the job's signed
+receipt, and the sha256 values are computed by GCON from the bytes it received, so check a download against them.
+`404` for a job that is not yours, has no receipt yet, or wrote nothing.
+
+- Only plain files are uploaded: symbolic links and anything else are skipped, and a note is added to the job's stderr
+  (`gcon: output 'x' is not a plain file and was not uploaded`). Files beyond the limits are left out the same way:
+  `GCON_JOB_OUTPUT_MAX_BYTES` (20 MB in total) and `GCON_JOB_OUTPUT_MAX_FILES` (100).
+- The receipt's signed `proof` carries `code_bundle_hash` (the bundle the worker ran) and `output_files`
+  (the list above). Both are absent for jobs that had no bundle and for older receipts; changing either breaks the
+  signature. `GET /receipts/{id}` returns them in `proof`.
+- For a job with `verify`, each replica's own receipt records its own bundle hash and output files; they are not compared.
 
 #### `GET /jobs` / `GET /jobs/{job_id}`
 
@@ -704,8 +760,9 @@ print(client.get_health())
 print(client.list_nodes())
 print(client.get_node("worker-01"))
 
-# Jobs
-client.submit_job("job-001", "echo hello")
+# Jobs: upload the code first (bytes or the path of a .zip), then submit with its hash
+bundle = client.upload_code_bundle("code.zip")
+client.submit_job("job-001", "python main.py", code_bundle=bundle["code_bundle"])
 job = client.get_job("job-001")
 jobs = client.list_jobs()
 client.cancel_job("job-001")
@@ -766,7 +823,7 @@ except GconAPIError as e:
 
 ### Command-line tool
 
-`cli/` is a small command-line client (`gcon run`, `gcon shadow`, `gcon receipt`, plus a GitHub Action) for the same API. It calls only `POST /jobs`, `GET /jobs/{id}` and `GET /receipts/{id}`, sends an `Idempotency-Key` on submit, and sends `confirm_rerun` only when you pass `--rerun`. It maps API answers to exit codes: `409 duplicate_job` and `400`/`422` to 3, `401`/`403`/`429` and a `409` that reports `workers_needed` to 4. See [`cli/README.md`](../cli/README.md).
+`cli/` is a small command-line client (`gcon run`, `gcon shadow`, `gcon receipt`, plus a GitHub Action) for the same API. `gcon run --code .` zips your folder, uploads it (`POST /code-bundles`), submits the job with the hash, and with `--out DIR` downloads the files the job wrote (checked against the receipt's sha256). It also calls `GET /jobs/{id}` and `GET /receipts/{id}`, sends an `Idempotency-Key` on submit, and sends `confirm_rerun` only when you pass `--rerun`. `gcon shadow` and the GitHub Action do not attach code yet, so the API refuses their jobs. It maps API answers to exit codes: `409 duplicate_job` and `400`/`422` to 3, `401`/`403`/`429` and a `409` that reports `workers_needed` to 4. See [`cli/README.md`](../cli/README.md).
 
 ---
 

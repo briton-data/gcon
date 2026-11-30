@@ -285,6 +285,12 @@ reverse Round 7 for that one place; it needs an explicit yes.
 
 `GET /jobs` and `GET /jobs/{id}` return `waiting_reason` (string or null). It is set only while `status` is `pending` and says why the job has not started, for example that no worker is available. Show it under the "waiting for a worker" state. If the operator sets `GCON_QUEUE_TIMEOUT_SECONDS`, a job that waits too long becomes `failed` and `error` says that no worker became available.
 
+## Code bundles and output files (2026-11-30)
+
+`POST /jobs` now **requires** `code_bundle`: the sha256 returned by `POST /code-bundles` (body: one zip file, `Content-Type: application/zip`, response `{code_bundle, size, files}`). A job with no `code_bundle`, or one that is not the organization's own, is `400`; a zip the server refuses (path escape, symbolic link, too many files, too large unpacked) is `400`, and one over the size limit is `413`. The website's Submit Job form must add this upload step or every submission fails. Wording the customer should see: "A job runs your command inside the code you upload." The command runs in `/work`; the container has no network.
+
+When a job ends, files it wrote to `/gcon_io/outputs` are listed by `GET /jobs/{id}/outputs` (`[{path, sha256, size}]`) and downloaded with `GET /jobs/{id}/outputs/{path}` (raw bytes; `404` for another organization's job). The signed receipt's `proof` gains `code_bundle_hash` and `output_files` (absent on older receipts). The duplicate check (409 `duplicate_job`) and `Idempotency-Key` now take the bundle into account, so the same command over edited code is not a duplicate. `api/gateway.js` must allow `POST /code-bundles` (a raw body, up to the bundle limit; Vercel's default body limit is smaller) and `GET /jobs/{id}/outputs...`.
+
 ## Repeated commands (2026-11-14)
 
 `POST /jobs` returns 409 with `code: "duplicate_job"`, `existing_job_id` and `existing_status` when the same command is already pending, running or completed. Ask the customer; to run it again send the same body with `confirm_rerun: true`.
