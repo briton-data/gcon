@@ -53,6 +53,25 @@ class Client:
         # Retries reuse the same Idempotency-Key, so a lost response can never create a second job.
         return self._req("POST", "/jobs", json=body, headers={"Idempotency-Key": idempotency_key})
 
+    def upload_code(self, data):
+        """Upload a zip; returns {"code_bundle": sha256, "size", "files"}. Same bytes, same hash: safe to retry."""
+        return self._req("POST", "/code-bundles", data=data, headers={"Content-Type": "application/zip"})
+
+    def output_bytes(self, job_id, path):
+        """One output file the job wrote, as bytes."""
+        last = None
+        for attempt in range(3):
+            try:
+                r = self.s.get(self.base + "/jobs/%s/outputs/%s" % (job_id, path), timeout=self.timeout * 4)
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                last = NetworkError(str(exc))
+                time.sleep(1 + attempt)
+                continue
+            if r.status_code >= 400:
+                raise ApiError(r.status_code, r.reason or "download failed")
+            return r.content
+        raise last
+
     def job(self, job_id):
         return self._req("GET", "/jobs/" + job_id)
 

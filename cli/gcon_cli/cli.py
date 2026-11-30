@@ -12,6 +12,7 @@ import uuid
 from . import __version__
 from .client import ApiError, Client, NetworkError
 from .spec import SpecError, build_payload, load_file, spec_sha256
+from . import bundle as bundle_mod
 from . import shadow as shadow_mod
 
 OK, FAILED, BLOCKED, SPEC, ACCESS, NET = 0, 1, 2, 3, 4, 5
@@ -114,6 +115,38 @@ def cmd_check(a):
     return OK
 
 
+def safe_output_path(base, rel):
+    """base/rel, or None if rel could land outside base (the file names come from the server)."""
+    if not rel or rel.startswith("/") or "\\" in rel or ":" in rel.split("/")[0] or ".." in rel.split("/"):
+        return None
+    target = os.path.realpath(os.path.join(base, *rel.split("/")))
+    return target if target.startswith(os.path.realpath(base) + os.sep) else None
+
+
+def download_outputs(client, job_id, files, out_dir):
+    """Save the job's output files under out_dir/<job id>/. Each file's sha256 must match the one in the signed
+    receipt, or it is not written. Returns True if every file was saved."""
+    base = os.path.join(out_dir, job_id)
+    ok = True
+    for f in files:
+        target = safe_output_path(base, f.get("path"))
+        if target is None:
+            err("Skipped an output file with an unsafe name: %r" % f.get("path"))
+            ok = False
+            continue
+        data = client.output_bytes(job_id, f["path"])
+        if hashlib.sha256(data).hexdigest() != f.get("sha256"):
+            err("Output file %s does not match the hash in the receipt; not saved." % f["path"])
+            ok = False
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "wb") as fh:
+            fh.write(data)
+    if ok:
+        err("saved %d output file(s) to %s" % (len(files), base))
+    return ok
+
+
 def cmd_run(a):
     try:
         body = build_payload(spec_from_args(a))
@@ -121,14 +154,39 @@ def cmd_run(a):
         err("Spec problem: %s Nothing was queued." % exc)
         return SPEC
     sha = spec_sha256(body)
+    zipped = None
+    if a.code:
+        try:
+            zipped, nfiles = bundle_mod.build(a.code, a.wheels, a.wheels_python, a.wheels_platform)
+        except bundle_mod.BundleError as exc:
+            err("Code problem: %s Nothing was queued." % exc)
+            return SPEC
+    elif a.wheels:
+        err("--wheels needs --code. Nothing was queued.")
+        return SPEC
     if a.dry_run:
-        print(json.dumps({"request": body, "spec_sha256": sha}, indent=2))
+        shown = {"request": body, "spec_sha256": sha}
+        if zipped is not None:
+            shown["code"] = {"files": nfiles, "bytes": len(zipped), "sha256": hashlib.sha256(zipped).hexdigest()}
+        print(json.dumps(shown, indent=2))
         return OK
+    if zipped is None:
+        err("A job needs code: add --code DIR (the folder your command runs in, usually --code .). Nothing was queued.")
+        return SPEC
     try:
         client = Client(base_url=a.url)
         key = a.idempotency_key or idem_key(body)
         if a.rerun:
             body["confirm_rerun"] = True
+        try:
+            up = client.upload_code(zipped)
+        except ApiError as exc:
+            if exc.status in (400, 413):
+                err("GCON did not accept the code: %s Nothing was queued." % exc.detail)
+                return SPEC
+            return handle_submit_error(exc)
+        body["code_bundle"] = up["code_bundle"]
+        err("uploaded code: %d file(s), %d bytes (%s)" % (up.get("files", nfiles), up.get("size", len(zipped)), up["code_bundle"][:12]))
         try:
             res = client.submit(body, key)
         except ApiError as exc:
@@ -140,6 +198,12 @@ def cmd_run(a):
             return OK
         job = wait_for_job(client, job_id, a.timeout)
         rc = fetch_receipt(client, job) if job.get("status") == "completed" else None
+        files = ((rc or {}).get("proof") or {}).get("output_files") or []
+        saved = True
+        if files and a.out:
+            saved = download_outputs(client, job_id, files, a.out)
+        elif files:
+            err("The job wrote %d output file(s); add --out DIR to download them." % len(files))
     except ApiError as exc:
         err("GCON error: %s" % exc.detail)
         return ACCESS if exc.status in (401, 403, 429) else NET
@@ -154,6 +218,9 @@ def cmd_run(a):
     write_ci_outputs(job, rc, summary(job, rc, sha))
     if job.get("status") != "completed":
         return FAILED
+    if not saved:
+        err("Some output files could not be saved (see above).")
+        return NET
     lvl = level_of(rc)
     if a.require_verified and lvl != "verified":
         err("Blocked: --require-verified and the verdict is %s." % (lvl or "missing"))
@@ -247,6 +314,11 @@ def parser():
 
     r = sub.add_parser("run", help="submit a job, wait, print the receipt")
     common(r)
+    r.add_argument("--code", metavar="DIR", help="the folder your command runs in (uploaded; required unless --dry-run)")
+    r.add_argument("--wheels", metavar="REQUIREMENTS", help="requirements file: its wheels are downloaded now and installed on the worker offline (needs --code)")
+    r.add_argument("--wheels-python", default=bundle_mod.DEFAULT_PYTHON, help="Python version of the worker image (default: %(default)s)")
+    r.add_argument("--wheels-platform", default=bundle_mod.DEFAULT_PLATFORM, help="platform of the worker (default: %(default)s)")
+    r.add_argument("--out", metavar="DIR", help="download the files the job wrote to /gcon_io/outputs into DIR/<job id>/")
     r.add_argument("--no-wait", action="store_true")
     r.add_argument("--json", action="store_true")
     r.add_argument("--timeout", type=int, default=3600)

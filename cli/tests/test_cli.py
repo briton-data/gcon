@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -54,8 +55,14 @@ class SpecTests(unittest.TestCase):
         self.assertNotEqual(spec_sha256(a), spec_sha256(c))
 
 
+CODE_DIR = tempfile.mkdtemp(prefix="gcon-cli-code-")
+with open(os.path.join(CODE_DIR, "main.py"), "w") as _fh:
+    _fh.write("print('hi')\n")
+
+
 class FakeClient:
     job_status, level, verified, submit_exc, wait_exc = "completed", "verified", True, None, None
+    upload_exc, output_files, output_data = None, [], {}
 
     def __init__(self, *a, **k):
         pass
@@ -66,6 +73,15 @@ class FakeClient:
             raise FakeClient.submit_exc
         return {"job_id": "job_abc", "submitted": True}
 
+    def upload_code(self, data):
+        FakeClient.last_upload = data
+        if FakeClient.upload_exc:
+            raise FakeClient.upload_exc
+        return {"code_bundle": hashlib.sha256(data).hexdigest(), "size": len(data), "files": 1}
+
+    def output_bytes(self, job_id, path):
+        return FakeClient.output_data[path]
+
     def job(self, job_id):
         if FakeClient.wait_exc:
             raise FakeClient.wait_exc
@@ -73,18 +89,109 @@ class FakeClient:
 
     def receipt(self, rid):
         return {"receipt_id": rid, "job_id": "job_abc", "verified": FakeClient.verified, "input_hash": "i", "output_hash": "o",
-                "assurance": {"level": FakeClient.level}}
+                "assurance": {"level": FakeClient.level}, "proof": {"output_files": FakeClient.output_files}}
 
 
 def run(argv, **state):
-    settings = dict(job_status="completed", level="verified", verified=True, submit_exc=None, wait_exc=None)
+    settings = dict(job_status="completed", level="verified", verified=True, submit_exc=None, wait_exc=None,
+                    upload_exc=None, output_files=[], output_data={})
+    code = state.pop("code", True)           # the folder to upload; a job needs code
     settings.update(state)
+    if code and argv[0] == "run":
+        argv = [argv[0], "--code", CODE_DIR] + list(argv[1:])
     for k, v in settings.items():
         setattr(FakeClient, k, v)
     out, er = io.StringIO(), io.StringIO()
     with mock.patch.object(cli, "Client", FakeClient), redirect_stdout(out), redirect_stderr(er):
         code = cli.main(argv)
     return code, out.getvalue(), er.getvalue()
+
+
+class CodeAndOutputTests(unittest.TestCase):
+    def test_a_job_without_code_is_refused_before_anything_is_sent(self):
+        FakeClient.last_body = None
+        code, _, er = run(["run", "--name", "t", "--", "echo", "hi"], code=False)
+        self.assertEqual(code, 3)
+        self.assertIn("--code", er)
+        self.assertIsNone(FakeClient.last_body)
+
+    def test_the_uploaded_hash_is_what_is_submitted(self):
+        code, _, er = run(["run", "--name", "t", "--", "python", "main.py"])
+        self.assertEqual(code, 0)
+        self.assertEqual(FakeClient.last_body["code_bundle"], hashlib.sha256(FakeClient.last_upload).hexdigest())
+        self.assertIn("uploaded code", er)
+
+    def test_the_same_folder_uploads_the_same_bytes(self):
+        run(["run", "--name", "t", "--", "x"])
+        first = FakeClient.last_upload
+        run(["run", "--name", "t", "--", "x"])
+        self.assertEqual(first, FakeClient.last_upload)
+
+    def test_wheels_need_code(self):
+        code, _, er = run(["run", "--name", "t", "--wheels", "req.txt", "--", "x"], code=False)
+        self.assertEqual(code, 3)
+        self.assertIn("--wheels needs --code", er)
+
+    def test_dry_run_shows_the_code_and_sends_nothing(self):
+        FakeClient.last_upload = None
+        code, out, _ = run(["run", "--dry-run", "--name", "t", "--", "x"])
+        self.assertEqual(code, 0)
+        shown = json.loads(out)
+        self.assertEqual(shown["code"]["files"], 1)
+        self.assertEqual(len(shown["code"]["sha256"]), 64)
+        self.assertIsNone(FakeClient.last_upload)
+
+    def test_dry_run_works_without_code(self):
+        self.assertEqual(run(["run", "--dry-run", "--name", "t", "--", "x"], code=False)[0], 0)
+
+    def test_an_unacceptable_or_oversized_upload_is_a_spec_problem(self):
+        for status in (400, 413):
+            code, _, er = run(["run", "--name", "t", "--", "x"], upload_exc=ApiError(status, "too big"))
+            self.assertEqual(code, 3)
+            self.assertIn("did not accept the code", er)
+
+    def test_a_bad_key_on_upload_is_an_access_problem(self):
+        self.assertEqual(run(["run", "--name", "t", "--", "x"], upload_exc=ApiError(401, "bad key"))[0], 4)
+
+    def test_a_missing_folder_is_refused(self):
+        code, _, er = run(["run", "--code", "/no/such/folder", "--name", "t", "--", "x"], code=False)
+        self.assertEqual(code, 3)
+        self.assertIn("not a folder", er)
+
+    def test_outputs_are_downloaded_and_checked_against_the_receipt(self):
+        data = b"result=42"
+        files = [{"path": "out/r.txt", "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}]
+        with tempfile.TemporaryDirectory() as dest:
+            code, _, er = run(["run", "--out", dest, "--name", "t", "--", "x"], output_files=files, output_data={"out/r.txt": data})
+            self.assertEqual(code, 0, er)
+            with open(os.path.join(dest, "job_abc", "out", "r.txt"), "rb") as fh:
+                self.assertEqual(fh.read(), data)
+
+    def test_a_file_that_does_not_match_its_receipt_hash_is_not_saved(self):
+        files = [{"path": "r.txt", "sha256": "0" * 64, "size": 3}]
+        with tempfile.TemporaryDirectory() as dest:
+            code, _, er = run(["run", "--out", dest, "--name", "t", "--", "x"], output_files=files, output_data={"r.txt": b"abc"})
+            self.assertEqual(code, 5)
+            self.assertIn("does not match", er)
+            self.assertFalse(os.path.exists(os.path.join(dest, "job_abc", "r.txt")))
+
+    def test_an_output_name_that_would_escape_the_folder_is_not_written(self):
+        data = b"x"
+        for evil in ("../escape.txt", "/etc/escape.txt", "a/../../escape.txt", "a\\b.txt", "C:/x.txt"):
+            files = [{"path": evil, "sha256": hashlib.sha256(data).hexdigest(), "size": 1}]
+            with tempfile.TemporaryDirectory() as dest:
+                code, _, er = run(["run", "--out", dest, "--name", "t", "--", "x"], output_files=files, output_data={evil: data})
+                self.assertEqual(code, 5, evil)
+                self.assertIn("unsafe name", er)
+                written = [f for _, _, fs in os.walk(dest) for f in fs]
+                self.assertEqual(written, [], evil)
+                self.assertFalse(os.path.exists(os.path.join(os.path.dirname(dest), "escape.txt")))
+
+    def test_without_out_the_user_is_told_how_to_get_the_files(self):
+        files = [{"path": "r.txt", "sha256": "0" * 64, "size": 3}]
+        code, _, er = run(["run", "--name", "t", "--", "x"], output_files=files)
+        self.assertEqual(code, 0)
+        self.assertIn("--out DIR", er)
 
 
 class RunTests(unittest.TestCase):

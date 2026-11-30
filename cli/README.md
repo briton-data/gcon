@@ -10,10 +10,29 @@ it only calls endpoints the web app already uses (`POST /jobs`, `GET /jobs/{id}`
     export GCON_URL=https://gcon-web.vercel.app   # optional, this is the default
 
     gcon check -f examples/gcon.yaml        # validate offline, show the request
-    gcon run --dry-run -- python train.py   # show what would be submitted
-    gcon run -- echo hello                  # submit, wait, print the receipt
-    gcon run -f gcon.yaml --require-verified
+    gcon run --code . --dry-run -- python train.py   # show what would be submitted (and the code's hash)
+    gcon run --code . -- python train.py             # upload this folder, submit, wait, print the receipt
+    gcon run --code . --out results -- python train.py   # also download the files the job wrote
+    gcon run --code . --wheels requirements.txt -- python train.py   # packages installed on the worker, offline
+    gcon run --code . -f gcon.yaml --require-verified
     gcon receipt job_0123abcd
+
+## Your code, packages and output files
+
+A job is a command run inside your code. `--code DIR` zips the folder (left out: `.git`, `__pycache__`, `*.pyc`, `.venv`,
+`venv`), uploads it with `POST /code-bundles` and submits the job with the hash. The same folder always gives the same zip.
+The command runs in `/work` on the worker, which has no network. Symbolic links are refused, and a `.gcon` folder is
+reserved. The server limits the size (placeholders: 50 MB zipped, 200 MB unpacked, 10 000 files).
+
+`--wheels requirements.txt` runs `pip download` now, on your machine, for the worker's Python and platform
+(`--wheels-python 3.12`, `--wheels-platform manylinux2014_x86_64` by default; change them if the operator changed the worker image),
+puts the wheels in the upload and has the worker install them offline before your command. Every package needs a prebuilt wheel.
+
+Files your job writes to `/gcon_io/outputs` (also in `$GCON_OUTPUT_DIR`) come back with the receipt. `--out DIR`
+downloads them to `DIR/<job id>/`; each file is checked against the sha256 in the signed receipt and is not saved if it differs.
+
+`gcon shadow` and the GitHub Action do not attach code yet, so the API refuses their jobs (shadow reports `not_comparable`).
+`--code` is required except with `--dry-run`. The spec file fields `code` and `outputs` are still refused: use the flags.
 
 ## Shadow mode: try it without risking anything
 
