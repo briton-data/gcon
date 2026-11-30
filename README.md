@@ -90,12 +90,21 @@ curl -X POST $GCON_URL/api/v1/workers/leases \
 
 **3. Submit a job**
 
+A job is a command run inside your code, so upload the code first (one zip file) and submit with the hash it returns:
+
 ```bash
+(cd my-project && zip -r ../code.zip . -x '.git/*')
+curl -X POST $GCON_URL/api/v1/code-bundles \
+  -H "Authorization: Bearer $GCON_KEY" -H "Content-Type: application/zip" --data-binary @code.zip
+# {"code_bundle": "<hash>", "size": ..., "files": ...}
+
 curl -X POST $GCON_URL/api/v1/jobs \
   -H "Authorization: Bearer $GCON_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"client_reference":"hello-1","command":"echo hello from GCON"}'
+  -d '{"client_reference":"hello-1","command":"python main.py","code_bundle":"<hash>"}'
 ```
+
+The command runs in `/work`, where your code was unpacked. Files it writes to `/gcon_io/outputs` come back with the receipt (`GET /jobs/<job_id>/outputs`).
 
 The response contains the `job_id` GCON generated. Use it to follow the job:
 
@@ -124,7 +133,8 @@ client = GconClient(api_key="gcon_...", base_url="<your GCON service URL>")
 
 client.request_workers(1)  # once: lease a GCON-hosted worker
 
-submitted = client.submit_job("hello-1", "echo hello from GCON")  # "hello-1" is your own label
+bundle = client.upload_code_bundle("code.zip")  # your code, zipped
+submitted = client.submit_job("hello-1", "python main.py", code_bundle=bundle["code_bundle"])  # "hello-1" is your own label
 job = client.get_job(submitted["job_id"])
 print(job["status"], job["output"])
 
@@ -140,8 +150,9 @@ pip install -e cli/
 export GCON_API_KEY="gcon_..."
 export GCON_URL="<your GCON service URL>"
 
-gcon run --dry-run -- echo hello   # show what would be submitted, sends nothing
-gcon run -- echo hello             # submit, wait, print the receipt
+gcon run --code . --dry-run -- python main.py   # show what would be submitted, sends nothing
+gcon run --code . -- python main.py             # upload this folder, submit, wait, print the receipt
+gcon run --code . --out results -- python main.py   # also download the files the job wrote
 gcon receipt <job_id>
 ```
 
