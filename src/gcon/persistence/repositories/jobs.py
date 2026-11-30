@@ -320,17 +320,27 @@ class JobRepository:
     # A job with one of these statuses is "the same work already asked for"; a failed or cancelled one may be re-submitted freely.
     _DUPLICATE_STATUSES = ("pending", "running", "completed")
 
-    def find_same_command(self, org_id: str, command: str, limit: int = 500) -> Optional[Dict[str, Any]]:
+    def find_same_command(
+        self, org_id: str, command: str, limit: int = 500, code_bundle: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
         """The newest of the organization's last `limit` pending/running/completed jobs whose command is the same
-        as `command` once whitespace is collapsed, or None."""
+        as `command` once whitespace is collapsed, or None. When `code_bundle` is given the job must also have
+        been submitted with that same bundle: `python train.py` over edited code is different work."""
         wanted = " ".join(str(command).split())
         marks = ",".join("?" for _ in self._DUPLICATE_STATUSES)
         rows = self.db.execute(
-            f"SELECT job_id, command, status FROM jobs WHERE org_id = ? AND status IN ({marks}) "
+            f"SELECT job_id, command, status, spec_json FROM jobs WHERE org_id = ? AND status IN ({marks}) "
             "ORDER BY submitted_at DESC LIMIT ?",
             (org_id, *self._DUPLICATE_STATUSES, limit),
         ).fetchall()
         for row in rows:
             if " ".join(str(row["command"]).split()) == wanted:
+                if code_bundle is not None:
+                    try:
+                        row_bundle = (json.loads(row["spec_json"]) if row["spec_json"] else {}).get("code_bundle")
+                    except ValueError:
+                        row_bundle = None
+                    if row_bundle != code_bundle:
+                        continue
                 return {"job_id": row["job_id"], "status": row["status"]}
         return None

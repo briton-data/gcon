@@ -20,6 +20,7 @@ from gcon.transport.local_transport import LocalTransport
 from gcon.transport.errors import NodeUnavailableError
 
 from gcon.execution.verifier import ExecutionVerifier
+from gcon.cluster.code_store import CodeBundleStore, OutputStore
 from gcon.execution.artifact_registry import ArtifactRegistry
 from gcon.execution.command_check import check_command_shape, check_program_allowed
 from gcon.transport.url_safety import validate_outbound_url
@@ -297,6 +298,10 @@ class GCONCoordinator:
         # Optional callable(org_id) -> the most workers the org's plan allows (0 = no limit), also set by
         # ManagementLayer. Enforced when a worker enrolls (see the Enroll handler in grpc_transport).
         self.org_worker_cap_resolver = None
+        # Customer code bundles (uploaded through POST /code-bundles, pulled by workers) and the output files
+        # workers send back. Nothing is created on disk until the first upload.
+        self.code_store = CodeBundleStore()
+        self.output_store = OutputStore()
         # Optional callable(org_id, replicas) -> None, or the refusal dict, set by ManagementLayer: does this
         # organization have the workers to run a job needing `replicas` distinct ones? Checked at submission.
         self.org_worker_gate_resolver = None
@@ -633,7 +638,7 @@ class GCONCoordinator:
                 _log_line(f"[RESTORE] Failed to load the stored spec for '{job_id}': {e!r}")
                 spec = None
             if spec:
-                for key in ("kind", "requires", "verify", "stages", "dataset_artifacts"):
+                for key in ("kind", "requires", "verify", "stages", "dataset_artifacts", "code_bundle"):
                     if spec.get(key) is not None:
                         job[key] = spec[key]
                 if spec.get("require_sandbox") is not None:
@@ -901,9 +906,13 @@ class GCONCoordinator:
         self, job_id, command, artifacts=None, created_by=None, workflow_id=None,
         org_id=None, kind="command", requires=None, stages=None, dataset_artifacts=None,
         callback_url=None, verify=None, client_reference=None, sandbox_required=False,
+        code_bundle=None,
     ):
         """
         Submit a new job to the coordinator.
+
+        `code_bundle` is the sha256 of a bundle already stored for this organization (see code_store.py); the
+        worker that runs the job pulls it and runs the command inside it.
 
         `client_reference` is the submitter's own label for the job (a
         correlation tag, stored and echoed back, never used as a key).
@@ -1117,6 +1126,7 @@ class GCONCoordinator:
                 "callback_url": callback_url,
                 "verify": verify,
                 "client_reference": client_reference,
+                "code_bundle": code_bundle,
                 # Decided once, here, from who submitted it -- never from
                 # anything the job's own payload says.
                 "require_sandbox": bool(sandbox_required) or org_id is not None,
@@ -1159,6 +1169,7 @@ class GCONCoordinator:
                 self.control_plane.jobs.set_spec(job_id, {
                     "kind": kind, "requires": requires, "verify": verify, "stages": stages,
                     "dataset_artifacts": dataset_artifacts,
+                    "code_bundle": code_bundle,
                     "require_sandbox": self.jobs[job_id].get("require_sandbox"),
                 })
             except Exception as e:
@@ -1186,6 +1197,27 @@ class GCONCoordinator:
         self.telemetry.info(f"[QUEUE] Job {job_id} queued")
         self.telemetry.info(f"[QUEUE] Pending jobs: {self.job_queue.qsize()}")
     
+    @staticmethod
+    def _dispatch_metadata(job):
+        """What travels to the worker in JobAssign.metadata_json, or None. A staged job carries its stages; a job
+        with a code bundle carries the bundle's hash, which is all the worker needs to pull and check it."""
+        metadata = {}
+        if job.get("kind") == "staged":
+            metadata = {"kind": "staged", "stages": job.get("stages")}
+        if job.get("code_bundle"):
+            metadata["code_bundle"] = job["code_bundle"]
+        return metadata or None
+
+    def _bundle_receipt_fields(self, job_id, job, node_id):
+        """The extra, signed receipt fields for a job that ran a code bundle: the bundle's hash and what the
+        worker uploaded (hashed here, from the bytes this coordinator received). Empty for any other job."""
+        if not job.get("code_bundle"):
+            return {}
+        return {
+            "code_bundle_hash": job["code_bundle"],
+            "output_files": self.output_store.manifest(job_id, node_id),
+        }
+
     def _must_sandbox(self, job):
         """
         True if this job may only run on a worker that executes it inside a
@@ -2301,9 +2333,7 @@ class GCONCoordinator:
         # itself -- "resourced"'s `requires` was already consumed by
         # the scheduler back in assign_job(), before this node was
         # even chosen, so it has no reason to travel any further.
-        dispatch_metadata = None
-        if job.get("kind") == "staged":
-            dispatch_metadata = {"kind": "staged", "stages": job.get("stages")}
+        dispatch_metadata = self._dispatch_metadata(job)
 
         try:
             response = self.communication.send_job(
@@ -2542,6 +2572,7 @@ class GCONCoordinator:
                     job_id, node.node_id, result, input_hash, output_hash,
                     attested_node_id=self._attested_node_id(node.node_id),
                     worker_attestation=self._build_worker_attestation(result, node.node_id),
+                    **self._bundle_receipt_fields(job_id, job, node.node_id),
                 )
                 # Unsigned sibling field, same precedent as
                 # execution_proof/usage/policy_report -- lets a later
@@ -2710,9 +2741,7 @@ class GCONCoordinator:
         """
         job = self.jobs[job_id]
 
-        dispatch_metadata = None
-        if job.get("kind") == "staged":
-            dispatch_metadata = {"kind": "staged", "stages": job.get("stages")}
+        dispatch_metadata = self._dispatch_metadata(job)
 
         results_lock = threading.Lock()
         successes = []  # list of (node, result, attempt_id) for nodes that completed
@@ -2922,6 +2951,7 @@ class GCONCoordinator:
                         job_id, node.node_id, result, input_hash, output_hash,
                         attested_node_id=self._attested_node_id(node.node_id),
                         worker_attestation=self._build_worker_attestation(result, node.node_id),
+                        **self._bundle_receipt_fields(job_id, job, node.node_id),
                     )
                 except ValueError as mismatch_error:
                     # create_receipt refuses to sign when the claimed
@@ -5255,6 +5285,8 @@ class GCONCoordinator:
                 # right, not just another metric among cpu/memory/gpu.
                 "stages": proof.get("metrics", {}).get("stages", []),
                 "signature": proof.get("signature"),
+                # Only for a job that ran a code bundle (see _bundle_receipt_fields); signed into the proof.
+                **{k: proof[k] for k in ("code_bundle_hash", "output_files") if proof.get(k)},
             },
             # The node's OWN Ed25519 signature over its own result
             # (see gcon.execution.worker_identity), independent of

@@ -253,6 +253,7 @@ class PresentationLayer:
         self, job_id, command, artifacts=None, created_by=None, workflow_id=None,
         org_id=None, kind="command", requires=None, stages=None, dataset_artifacts=None,
         callback_url=None, verify=None, client_reference=None, sandbox_required=False,
+        code_bundle=None,
     ):
         """
         Submit a new job to the cluster.
@@ -286,6 +287,7 @@ class PresentationLayer:
             verify=verify,
             client_reference=client_reference,
             sandbox_required=sandbox_required,
+            code_bundle=code_bundle,
         )
 
     def register_node(self, node):

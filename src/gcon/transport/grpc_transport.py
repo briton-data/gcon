@@ -314,6 +314,10 @@ class AgentControlServicer(pb_grpc.AgentControlServicer):
         # callable(node_id, ref, ok, detail): a hosted worker's answer to a clean-up request (see
         # cluster/worker_leases.py). Set by the coordinator wiring.
         self.on_sanitize_result = None
+        # CodeBundleStore / OutputStore (cluster/code_store.py): where a job's code bundle is read from and its
+        # output files are kept. Set by the coordinator wiring; None means this coordinator serves neither.
+        self.code_store = None
+        self.output_store = None
         self._sessions: Dict[str, NodeSession] = {}
         self._lock = threading.RLock()
         self._enroll_throttle = _EnrollThrottle.from_env()
@@ -836,6 +840,58 @@ class AgentControlServicer(pb_grpc.AgentControlServicer):
             )
             last_sequence = chunk.sequence
         return pb.LogAck(last_sequence_received=last_sequence)
+
+    # ------------------------------------------------- code bundles and outputs
+    _BUNDLE_CHUNK_BYTES = 1024 * 1024
+
+    def PullCodeBundle(self, request, context):
+        session = self._sessions.get(request.node_id)
+        if session is None or session.session_token != request.session_token:
+            context.abort(grpc.StatusCode.UNAUTHENTICATED, "invalid session")
+        if not self._node_ran_job(request.node_id, request.job_id):
+            context.abort(grpc.StatusCode.PERMISSION_DENIED, "this node was not assigned that job")
+        if self.code_store is None:
+            context.abort(grpc.StatusCode.UNIMPLEMENTED, "this coordinator does not store code bundles")
+        spec = self.control_plane.jobs.get_spec(request.job_id) or {}
+        # A worker may only fetch the bundle its own job was submitted with, from that job's organization.
+        if not spec.get("code_bundle") or spec["code_bundle"] != request.bundle_hash:
+            context.abort(grpc.StatusCode.PERMISSION_DENIED, "that is not this job's code bundle")
+        job = self.control_plane.jobs.get(request.job_id) or {}
+        path = self.code_store.path(job.get("org_id"), request.bundle_hash)
+        if path is None:
+            context.abort(grpc.StatusCode.NOT_FOUND, "the code bundle is not stored")
+        with open(path, "rb") as fh:
+            for block in iter(lambda: fh.read(self._BUNDLE_CHUNK_BYTES), b""):
+                yield pb.CodeBundleChunk(data=block)
+
+    def UploadOutputs(self, request_iterator, context):
+        from gcon.cluster.code_store import OutputRejected
+
+        upload = None
+        try:
+            for chunk in request_iterator:
+                session = self._sessions.get(chunk.node_id)
+                if session is None or session.session_token != chunk.session_token:
+                    context.abort(grpc.StatusCode.UNAUTHENTICATED, "invalid session")
+                if not self._node_ran_job(chunk.node_id, chunk.job_id):
+                    context.abort(grpc.StatusCode.PERMISSION_DENIED, "this node was not assigned that job")
+                if self.output_store is None:
+                    context.abort(grpc.StatusCode.UNIMPLEMENTED, "this coordinator does not store job outputs")
+                if upload is None:
+                    upload = self.output_store.begin(chunk.job_id, chunk.node_id)
+                elif (upload.job_id, upload.node_id) != (chunk.job_id, chunk.node_id):
+                    return pb.OutputAck(accepted=False, reason="one upload may only carry one job's files")
+                upload.add_chunk(chunk.path, chunk.data, chunk.end_of_file)
+            if upload is None:
+                return pb.OutputAck(accepted=True, file_count=0, total_bytes=0)
+            manifest = upload.commit()
+        except OutputRejected as exc:
+            if upload is not None:
+                upload.abort()
+            return pb.OutputAck(accepted=False, reason=str(exc))
+        return pb.OutputAck(
+            accepted=True, file_count=len(manifest), total_bytes=sum(f["size"] for f in manifest),
+        )
 
     # ----------------------------------------------------------- receipts
     def UploadReceipt(self, request, context):

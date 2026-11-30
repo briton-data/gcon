@@ -53,6 +53,14 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 CONTAINER_MOUNT = "/gcon_io"
+# Where a job's code bundle is unpacked inside the container (the working directory), and where the job writes the
+# files it wants back (inside the per-run directory that is already mounted as CONTAINER_MOUNT).
+CODE_MOUNT = "/work"
+OUTPUTS_DIR_NAME = "outputs"
+CONTAINER_OUTPUTS = f"{CONTAINER_MOUNT}/{OUTPUTS_DIR_NAME}"
+# A bundle built with `gcon run --wheels` carries these; they are installed before the job's command, offline.
+BUNDLE_WHEELS_DIR = f"{CODE_MOUNT}/.gcon/wheels"
+BUNDLE_REQUIREMENTS = f"{CODE_MOUNT}/.gcon/requirements.txt"
 
 
 def default_memory_limit(meminfo_path: str = "/proc/meminfo", fraction: float = 0.9) -> Optional[str]:
@@ -258,6 +266,8 @@ def build_docker_run_command(
     extra_env: Optional[Dict[str, str]] = None,
     pids_limit: Optional[str] = "512",
     user: Optional[str] = None,
+    code_dir: Optional[str] = None,
+    install_wheels: bool = False,
 ) -> List[str]:
     """
     Builds the full `docker run ...` argv list for one job. Returns a
@@ -283,6 +293,10 @@ def build_docker_run_command(
     tempfile.gettempdir(), i.e. host_temp_dir itself), so this raises
     rather than silently mounting nothing and leaving a job's usage/
     stage reporting mysteriously broken.
+
+    `code_dir` (a host directory the job's code bundle was unpacked into) is mounted at CODE_MOUNT and becomes
+    the working directory; the job is also told where to write files it wants back (GCON_OUTPUT_DIR). With
+    `install_wheels` the bundle's own wheels are installed first, offline (the container has no network).
     """
     # Host paths use the HOST's conventions -- on a Windows worker they are
     # C:\Users\...\file.json with backslashes, which a plain string
@@ -326,6 +340,9 @@ def build_docker_run_command(
         "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges",
     ]
+    if code_dir:
+        assert_mount_excludes_credentials(code_dir)
+        cmd += ["-v", f"{code_dir}:{CODE_MOUNT}", "-w", CODE_MOUNT, "-e", f"GCON_OUTPUT_DIR={CONTAINER_OUTPUTS}"]
     if pids_limit:
         # Bounds a fork bomb to the container. "-1" means unlimited.
         cmd += ["--pids-limit", str(pids_limit)]
@@ -352,6 +369,11 @@ def build_docker_run_command(
     for key, value in (extra_env or {}).items():
         cmd += ["-e", f"{key}={value}"]
 
+    if install_wheels:
+        job_script = (
+            f"pip install --no-index --no-input --disable-pip-version-check "
+            f"--find-links {BUNDLE_WHEELS_DIR} -r {BUNDLE_REQUIREMENTS} && {job_script}"
+        )
     cmd += [image, "sh", "-c", job_script]
     return cmd
 

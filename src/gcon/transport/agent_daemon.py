@@ -37,6 +37,7 @@ from typing import Dict, Optional
 
 import grpc
 
+from gcon.execution import code_bundle
 from gcon.execution.agent import GCONAgent
 from gcon.execution.docker_executor import job_io_path
 from gcon.execution.receipt import ReceiptGenerator
@@ -482,13 +483,14 @@ class AgentDaemon:
     def _run_job(self, job_assign, outbound, session_token, stub) -> None:
         timeout = job_assign.timeout_seconds or None
 
-        # metadata_json currently only ever carries staged-job info
-        # ({"kind": "staged", "stages": {...}}) -- see JobAssign in
+        # metadata_json carries staged-job info ({"kind": "staged", "stages": {...}})
+        # and/or the sha256 of the job's code bundle ({"code_bundle": "..."}) -- see JobAssign in
         # gcon_transport.proto. "resourced" jobs' `requires` never
         # reaches here at all: it's matched by the scheduler before a
         # node is even chosen, so the agent has no need to know about
         # it.
         stage_report_path = None
+        job_metadata = {}
         if job_assign.metadata_json:
             try:
                 job_metadata = json.loads(job_assign.metadata_json)
@@ -507,14 +509,31 @@ class AgentDaemon:
         # was permanently unreachable for every job run over gRPC too.
         usage_report_path = job_io_path("usage", job_assign.job_id, ".json")
 
+        # A job submitted with a code bundle: the worker pulls it from the coordinator (never from anywhere else,
+        # and never with a GitHub token) and checks it against the hash it was assigned before unpacking anything.
+        bundle_hash = job_metadata.get("code_bundle") if isinstance(job_metadata, dict) else None
+        bundle_path = None
+        output_notes = []
         try:
+            extra = {}
+            if bundle_hash:
+                bundle_path = self._pull_code_bundle(job_assign, session_token, stub, bundle_hash)
+                extra = {
+                    "code_bundle_path": bundle_path,
+                    "on_outputs": lambda outputs_dir: output_notes.extend(
+                        self._upload_outputs(job_assign, session_token, stub, outputs_dir)
+                    ),
+                }
             result = self.agent.execute_job(
                 job_assign.job_id,
                 job_assign.command,
                 timeout=timeout,
                 stage_report_path=stage_report_path,
                 usage_report_path=usage_report_path,
+                **extra,
             )
+            if output_notes:
+                result["stderr"] = (result.get("stderr") or "") + "".join(f"gcon: {n}\n" for n in output_notes)
         except Exception as exc:  # the execution engine is untouched and may itself
             # raise rather than return an error dict for unexpected failures;
             # the transport layer must still report *something* back so the
@@ -530,6 +549,11 @@ class AgentDaemon:
             }
         finally:
             self._active_jobs.pop(job_assign.job_id, None)
+            if bundle_path:
+                try:
+                    os.unlink(bundle_path)
+                except OSError:
+                    pass
 
         self._report_result(job_assign, result, outbound, session_token)
         self._stream_logs(job_assign, result, session_token, stub)
@@ -549,6 +573,92 @@ class AgentDaemon:
         # _upload_receipt()/ReceiptGenerator are left in place (still
         # covered by tests) in case a real per-agent asymmetric-signing
         # design replaces the coordinator-side scheme later.
+
+    _TRANSFER_CHUNK_BYTES = 1024 * 1024
+
+    def _pull_code_bundle(self, job_assign, session_token, stub, bundle_hash) -> str:
+        """Fetch the job's code bundle into a private temporary file and return its path. Raises if the bytes do
+        not hash to `bundle_hash` or are over the size limit; the file is deleted in that case."""
+        import tempfile
+
+        fd, path = tempfile.mkstemp(prefix="bundle-", suffix=".zip")
+        digest, size, limit = hashlib.sha256(), 0, code_bundle.max_bundle_bytes()
+        try:
+            with os.fdopen(fd, "wb") as out:
+                request = pb.CodeBundleRequest(
+                    node_id=self.node_id, session_token=session_token,
+                    job_id=job_assign.job_id, bundle_hash=bundle_hash,
+                )
+                for chunk in stub.PullCodeBundle(request, timeout=300):
+                    size += len(chunk.data)
+                    if size > limit:
+                        raise code_bundle.BundleError(f"The code bundle is larger than the limit of {limit} bytes.")
+                    digest.update(chunk.data)
+                    out.write(chunk.data)
+            if digest.hexdigest() != bundle_hash:
+                raise code_bundle.BundleError("The code bundle's hash does not match the one this job was assigned.")
+            return path
+        except BaseException:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            raise
+
+    def _upload_outputs(self, job_assign, session_token, stub, outputs_dir) -> list:
+        """Send the files the job left in `outputs_dir` to the coordinator. Returns notes (strings) about anything
+        that was not sent; never raises, because the job itself already ran. Symbolic links and anything that is
+        not a plain file are skipped: the directory was written by the job, so a link in it could point at any
+        file on this worker."""
+        import stat as _stat
+        from gcon.cluster import code_store
+
+        notes, files, total = [], [], 0
+        max_files, max_bytes = code_store.max_output_files(), code_store.max_output_bytes()
+        for root, dirs, names in os.walk(outputs_dir, followlinks=False):
+            dirs.sort()
+            for name in sorted(names):
+                full = os.path.join(root, name)
+                rel = os.path.relpath(full, outputs_dir).replace(os.sep, "/")
+                try:
+                    st = os.lstat(full)
+                except OSError:
+                    continue
+                if not _stat.S_ISREG(st.st_mode):
+                    notes.append(f"output '{rel}' is not a plain file and was not uploaded")
+                elif len(files) >= max_files or total + st.st_size > max_bytes:
+                    notes.append(f"output '{rel}' was not uploaded: over the output limit")
+                else:
+                    files.append((rel, full))
+                    total += st.st_size
+        if not files:
+            return notes
+
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+
+        def chunks():
+            for rel, full in files:
+                fd = os.open(full, flags)
+                with os.fdopen(fd, "rb") as fh:
+                    block = fh.read(self._TRANSFER_CHUNK_BYTES)
+                    while True:
+                        following = fh.read(self._TRANSFER_CHUNK_BYTES)
+                        yield pb.OutputChunk(
+                            node_id=self.node_id, session_token=session_token, job_id=job_assign.job_id,
+                            attempt_id=job_assign.attempt_id, path=rel, data=block, end_of_file=not following,
+                        )
+                        if not following:
+                            break
+                        block = following
+
+        try:
+            ack = stub.UploadOutputs(chunks(), timeout=300)
+            if not ack.accepted:
+                notes.append(f"output files were not stored: {ack.reason}")
+        except (grpc.RpcError, OSError) as exc:
+            logger.exception("Failed to upload outputs for job '%s'", job_assign.job_id)
+            notes.append(f"output files could not be uploaded ({exc.__class__.__name__})")
+        return notes
 
     def _report_result(self, job_assign, result, outbound, session_token) -> None:
         import json as _json

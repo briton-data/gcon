@@ -28,13 +28,14 @@ from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, Header, HTTPException, Depends, Query, Request, Response, Security
 from fastapi.security import APIKeyHeader, HTTPBearer
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
 from gcon.cluster.coordinator import (
     ConcurrentJobLimitError, NotLeaderError, PolicyRejectionError, WorkersRequiredError,
 )
 from gcon.cluster.worker_leases import LeaseError
+from gcon.execution import code_bundle as code_bundle_mod
 from gcon.management.rate_limit import LoginRateLimiter
 from gcon.management import plans as plans_mod
 from gcon.management.request_limiter import RequestRateLimiter, env_override
@@ -228,6 +229,14 @@ class JobSubmitRequest(BaseModel):
         description=(
             "A job whose command is the same as one of your pending, running or completed jobs is refused with "
             "409 (code duplicate_job) so the same work is not run twice by accident. Send true to run it again on purpose."
+        ),
+    )
+    code_bundle: Optional[str] = Field(
+        default=None,
+        description=(
+            "The sha256 returned by POST /code-bundles for your code. Required: a job without code is refused with a "
+            "400. The command runs inside that code, in /work; files the job writes to /gcon_io/outputs (the path is "
+            "also in $GCON_OUTPUT_DIR) are sent back and listed in the receipt."
         ),
     )
     artifacts: Optional[List[str]] = Field(
@@ -673,7 +682,7 @@ def _request_fingerprint(payload) -> str:
     material = {
         name: getattr(payload, name)
         for name in ("command", "artifacts", "kind", "requires", "stages",
-                     "dataset_artifacts", "callback_url", "verify")
+                     "dataset_artifacts", "callback_url", "verify", "code_bundle")
     }
     blob = json.dumps(material, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
@@ -1566,11 +1575,27 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
                        "the callbacks GCON sends to this callback_url.",
             )
 
+        # A job is a command run inside the customer's own code. A command with no code is refused here; a hash
+        # that is not one of THIS organization's stored bundles is refused the same way (never "exists, but it is
+        # someone else's").
+        if not payload.code_bundle:
+            raise HTTPException(
+                status_code=400,
+                detail="A job needs code: upload it with POST /code-bundles and send the returned hash as code_bundle.",
+            )
+        if not presentation.coordinator.code_store.exists(org_id, payload.code_bundle):
+            raise HTTPException(
+                status_code=400,
+                detail="code_bundle is not one of your uploaded bundles. Upload it with POST /code-bundles first.",
+            )
+
         def _do_submit(job_id):
             # The same command as one of this organization's pending, running or completed jobs is not run twice
             # unless the caller says so. (A replayed Idempotency-Key never gets here: it returns the first job.)
             if org_id and not payload.confirm_rerun and presentation.coordinator.control_plane is not None:
-                same = presentation.coordinator.control_plane.jobs.find_same_command(org_id, payload.command)
+                same = presentation.coordinator.control_plane.jobs.find_same_command(
+                    org_id, payload.command, code_bundle=payload.code_bundle,
+                )
                 if same is not None:
                     raise DuplicateJobError(same["job_id"], same["status"])
             try:
@@ -1587,6 +1612,7 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
                     callback_url=payload.callback_url,
                     verify=payload.verify,
                     client_reference=client_reference,
+                    code_bundle=payload.code_bundle,
                     # Everything arriving through this route is a public job:
                     # only ever dispatched to a sandboxed worker, whatever
                     # GCON_SANDBOX_POLICY says.
@@ -1649,6 +1675,87 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
             _do_submit(job_id)
             presentation.record_idempotency_key(org_id, idempotency_key, job_id, request_hash)
         return {"job_id": job_id, "submitted": True, "client_reference": client_reference}
+
+    class CodeBundleOut(BaseModel):
+        code_bundle: str = Field(description="sha256 of the uploaded zip. Send it as code_bundle when you submit a job.")
+        size: int
+        files: int
+
+    @app.post(
+        "/code-bundles",
+        response_model=CodeBundleOut,
+        tags=["Jobs"],
+        summary="Upload the code a job will run",
+        responses={400: {"model": ErrorOut}, 401: {"model": ErrorOut}, 413: {"model": ErrorOut}},
+    )
+    async def upload_code_bundle(request: Request, auth=Depends(require_scope("Submit workflows"))):
+        """The request body is one zip file (Content-Type application/zip). Stored for your organization only,
+        under the sha256 of its bytes; uploading the same bytes again returns the same hash."""
+        owner = auth["owner"]
+        org_id = getattr(owner, "organization_id", None) if owner else None
+        limit = code_bundle_mod.max_bundle_bytes()
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > limit:
+            raise HTTPException(status_code=413, detail=f"The bundle is larger than the limit of {limit} bytes.")
+        body = bytearray()
+        async for block in request.stream():
+            body.extend(block)
+            if len(body) > limit:
+                raise HTTPException(status_code=413, detail=f"The bundle is larger than the limit of {limit} bytes.")
+        try:
+            stored = presentation.coordinator.code_store.put(org_id, bytes(body))
+        except code_bundle_mod.BundleError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        return {"code_bundle": stored["hash"], "size": stored["size"], "files": stored["files"]}
+
+    class JobOutputFileOut(BaseModel):
+        path: str
+        sha256: str
+        size: int
+
+    def _job_output_files(job_id, org_id):
+        """(files, node that produced them) for a job of the caller's organization, from its signed receipt.
+        404 for a job that is not theirs, has no receipt yet, or wrote no output files."""
+        job = presentation.get_job(job_id, org_id)
+        receipt_id = (job or {}).get("receipt_id")
+        detail = presentation.get_receipt_detail(receipt_id, org_id=org_id) if receipt_id else None
+        proof = (detail or {}).get("proof") or {}
+        files = proof.get("output_files") or []
+        if job is None or not files:
+            raise HTTPException(status_code=404, detail=f"Job '{job_id}' has no output files.")
+        return files, detail.get("agent_id")
+
+    @app.get(
+        "/jobs/{job_id}/outputs",
+        response_model=List[JobOutputFileOut],
+        tags=["Jobs"],
+        summary="List the output files a job wrote",
+        responses={401: {"model": ErrorOut}, 404: {"model": ErrorOut}},
+    )
+    def list_job_outputs(job_id: str, auth=Depends(require_scope("View monitoring"))):
+        owner = auth["owner"]
+        org_id = getattr(owner, "organization_id", None) if owner else None
+        files, _node = _job_output_files(job_id, org_id)
+        return files
+
+    @app.get(
+        "/jobs/{job_id}/outputs/{file_path:path}",
+        tags=["Jobs"],
+        summary="Download one output file",
+        responses={401: {"model": ErrorOut}, 404: {"model": ErrorOut}},
+    )
+    def download_job_output(job_id: str, file_path: str, auth=Depends(require_scope("View monitoring"))):
+        owner = auth["owner"]
+        org_id = getattr(owner, "organization_id", None) if owner else None
+        files, node_id = _job_output_files(job_id, org_id)
+        entry = next((f for f in files if f.get("path") == file_path), None)
+        stored = presentation.coordinator.output_store.blob_path(job_id, node_id, entry["sha256"]) if entry else None
+        if stored is None:
+            raise HTTPException(status_code=404, detail=f"Job '{job_id}' has no output file '{file_path}'.")
+        return FileResponse(
+            stored, media_type="application/octet-stream", filename=file_path.rsplit("/", 1)[-1],
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
 
     class CallbackSecretStatusOut(BaseModel):
         configured: bool

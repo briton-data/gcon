@@ -68,6 +68,16 @@ class AgentControlStub:
                 request_serializer=gcon__transport__pb2.ReceiptUpload.SerializeToString,
                 response_deserializer=gcon__transport__pb2.ReceiptAck.FromString,
                 _registered_method=True)
+        self.PullCodeBundle = channel.unary_stream(
+                '/gcon.transport.v1.AgentControl/PullCodeBundle',
+                request_serializer=gcon__transport__pb2.CodeBundleRequest.SerializeToString,
+                response_deserializer=gcon__transport__pb2.CodeBundleChunk.FromString,
+                _registered_method=True)
+        self.UploadOutputs = channel.stream_unary(
+                '/gcon.transport.v1.AgentControl/UploadOutputs',
+                request_serializer=gcon__transport__pb2.OutputChunk.SerializeToString,
+                response_deserializer=gcon__transport__pb2.OutputAck.FromString,
+                _registered_method=True)
 
 
 class AgentControlServicer:
@@ -138,6 +148,20 @@ class AgentControlServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def PullCodeBundle(self, request, context):
+        """A worker pulls the code bundle of a job it was assigned (the bundle's hash is in JobAssign.metadata_json).
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def UploadOutputs(self, request_iterator, context):
+        """A worker uploads the output files of a job it ran, before it reports the job's result.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_AgentControlServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -165,6 +189,16 @@ def add_AgentControlServicer_to_server(servicer, server):
                     servicer.UploadReceipt,
                     request_deserializer=gcon__transport__pb2.ReceiptUpload.FromString,
                     response_serializer=gcon__transport__pb2.ReceiptAck.SerializeToString,
+            ),
+            'PullCodeBundle': grpc.unary_stream_rpc_method_handler(
+                    servicer.PullCodeBundle,
+                    request_deserializer=gcon__transport__pb2.CodeBundleRequest.FromString,
+                    response_serializer=gcon__transport__pb2.CodeBundleChunk.SerializeToString,
+            ),
+            'UploadOutputs': grpc.stream_unary_rpc_method_handler(
+                    servicer.UploadOutputs,
+                    request_deserializer=gcon__transport__pb2.OutputChunk.FromString,
+                    response_serializer=gcon__transport__pb2.OutputAck.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -311,6 +345,60 @@ class AgentControl:
             '/gcon.transport.v1.AgentControl/UploadReceipt',
             gcon__transport__pb2.ReceiptUpload.SerializeToString,
             gcon__transport__pb2.ReceiptAck.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def PullCodeBundle(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
+            request,
+            target,
+            '/gcon.transport.v1.AgentControl/PullCodeBundle',
+            gcon__transport__pb2.CodeBundleRequest.SerializeToString,
+            gcon__transport__pb2.CodeBundleChunk.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def UploadOutputs(request_iterator,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.stream_unary(
+            request_iterator,
+            target,
+            '/gcon.transport.v1.AgentControl/UploadOutputs',
+            gcon__transport__pb2.OutputChunk.SerializeToString,
+            gcon__transport__pb2.OutputAck.FromString,
             options,
             channel_credentials,
             insecure,

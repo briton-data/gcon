@@ -47,6 +47,11 @@ service AgentControl {
   // Receipt upload. Unary because receipts are small, signed JSON
   // documents, not bulk data.
   rpc UploadReceipt(ReceiptUpload) returns (ReceiptAck);
+
+  // A worker pulls the code bundle of a job it was assigned (the bundle's hash is in JobAssign.metadata_json).
+  rpc PullCodeBundle(CodeBundleRequest) returns (stream CodeBundleChunk);
+  // A worker uploads the output files of a job it ran, before it reports the job's result.
+  rpc UploadOutputs(stream OutputChunk) returns (OutputAck);
 }
 
 message RegisterRequest {
@@ -211,6 +216,36 @@ message LogChunk {
 
 message LogAck {
   int64 last_sequence_received = 1;
+}
+
+// ---- Code bundles and output files ----------------------------------------
+
+message CodeBundleRequest {
+  string node_id = 1;
+  string session_token = 2;
+  string job_id = 3;
+  string bundle_hash = 4;  // sha256 hex; must be the bundle the job was submitted with
+}
+
+message CodeBundleChunk {
+  bytes data = 1;
+}
+
+message OutputChunk {
+  string node_id = 1;
+  string session_token = 2;
+  string job_id = 3;
+  string attempt_id = 4;
+  string path = 5;          // relative path inside /gcon_io/outputs, forward slashes
+  bytes data = 6;
+  bool end_of_file = 7;     // true on the last chunk of this file
+}
+
+message OutputAck {
+  bool accepted = 1;
+  string reason = 2;        // why not, when accepted is false
+  int32 file_count = 3;
+  int64 total_bytes = 4;
 }
 
 // ---- Receipt upload ---------------------------------------------------

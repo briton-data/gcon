@@ -25,11 +25,11 @@ import psutil
 import logging
 import shlex
 import json
-from typing import Dict, Any, Optional
+from typing import Callable, Dict, Any, Optional
 from dataclasses import dataclass, asdict
 from datetime import datetime, UTC
 from gcon.monitoring.monitor import ResourceMonitor
-from gcon.execution import docker_executor
+from gcon.execution import code_bundle, docker_executor
 from gcon.execution.command_check import missing_program
 from gcon.execution.output_limits import BoundedCapture, drain_stream
 
@@ -416,9 +416,17 @@ class GCONAgent:
         timeout: Optional[int] = None,
         usage_report_path: Optional[str] = None,
         stage_report_path: Optional[str] = None,
+        code_bundle_path: Optional[str] = None,
+        on_outputs: Optional[Callable[[str], None]] = None,
     ) -> Dict[str, Any]:
         """
         Run one job (see _execute_job for the full contract).
+
+        `code_bundle_path` is the job's code bundle (a zip already fetched and hash-checked by the caller). It is
+        unpacked into this run's own directory and becomes the container's working directory (/work). Once the
+        job has finished, and before the run directory is deleted, `on_outputs(outputs_dir)` is called with the
+        directory the job wrote its output files into (/gcon_io/outputs inside the container). Only the docker
+        backend can do this: a job with a bundle is a customer job, and those only run in a container.
 
         On the docker backend every run gets its OWN fresh private directory,
         mounted into the container as /gcon_io and deleted afterwards, and the
@@ -430,6 +438,9 @@ class GCONAgent:
         so files one job left behind were visible to the next one.
         """
         run_dir = None
+        code_dir = outputs_dir = None
+        if code_bundle_path and self.execution_backend != "docker":
+            raise RuntimeError("A job with a code bundle can only run on a worker that uses the docker backend.")
         if self.execution_backend == "docker":
             run_dir = docker_executor.new_run_dir()
             if usage_report_path:
@@ -437,9 +448,23 @@ class GCONAgent:
             if stage_report_path:
                 stage_report_path = os.path.join(run_dir, "stages.jsonl")
         try:
-            return self._execute_job(
+            install_wheels = False
+            if code_bundle_path:
+                code_dir = os.path.join(run_dir, "work")
+                outputs_dir = os.path.join(run_dir, docker_executor.OUTPUTS_DIR_NAME)
+                os.makedirs(code_dir)
+                os.makedirs(outputs_dir)
+                os.chmod(outputs_dir, 0o777)  # a job running as another user must still be able to write here
+                code_bundle.safe_extract(code_bundle_path, code_dir)
+                install_wheels = os.path.isfile(os.path.join(code_dir, ".gcon", "requirements.txt")) and \
+                    os.path.isdir(os.path.join(code_dir, ".gcon", "wheels"))
+            result = self._execute_job(
                 job_id, job_script, timeout, usage_report_path, stage_report_path, run_dir=run_dir,
+                code_dir=code_dir, install_wheels=install_wheels,
             )
+            if outputs_dir and on_outputs is not None:
+                on_outputs(outputs_dir)
+            return result
         finally:
             docker_executor.remove_run_dir(run_dir)
 
@@ -451,6 +476,8 @@ class GCONAgent:
         usage_report_path: Optional[str] = None,
         stage_report_path: Optional[str] = None,
         run_dir: Optional[str] = None,
+        code_dir: Optional[str] = None,
+        install_wheels: bool = False,
     ) -> Dict[str, Any]:
         """
         Execute a job script and monitor execution.
@@ -572,6 +599,8 @@ class GCONAgent:
                     gpus=self.docker_gpus,
                     pids_limit=self.docker_pids_limit,
                     user=self.docker_user,
+                    code_dir=code_dir,
+                    install_wheels=install_wheels,
                 )
                 use_shell = False
             elif os.path.isfile(job_script) and job_script.endswith('.py'):

@@ -194,6 +194,8 @@ class ExecutionVerifier:
         attested_node_id: Optional[str] = None,
         agent_id: Optional[str] = None,
         status: Optional[str] = None,
+        code_bundle_hash: Optional[str] = None,
+        output_files: Optional[list] = None,
     ) -> Dict[str, Any]:
         """
         Generate execution proof receipt.
@@ -242,6 +244,14 @@ class ExecutionVerifier:
             proof_data["agent_id"] = agent_id
         if status is not None:
             proof_data["status"] = status
+        # The customer's code (sha256 of the bundle the worker ran) and the files the job wrote back
+        # ([{"path", "sha256", "size"}], hashed by the coordinator from the bytes it received). Signed in, so both
+        # are tamper-evident. Absent for a job that had no bundle and for receipts made before this existed, which
+        # keep validating exactly as they did.
+        if code_bundle_hash is not None:
+            proof_data["code_bundle_hash"] = code_bundle_hash
+        if output_files:
+            proof_data["output_files"] = output_files
         # key_id is folded into the signed payload itself (not just
         # attached alongside it) -- see HmacKeyring -- so it's
         # tamper-evident the same way every other proof field is: an
@@ -420,6 +430,8 @@ class ExecutionVerifier:
         output_hash: str,
         attested_node_id: Optional[str] = None,
         worker_attestation: Optional[Dict[str, Any]] = None,
+        code_bundle_hash: Optional[str] = None,
+        output_files: Optional[list] = None,
     ) -> Dict[str, Any]:
         """
         Create a complete execution receipt.
@@ -441,6 +453,7 @@ class ExecutionVerifier:
                 bookkeeping bug; either way, silently picking one and
                 signing it would hide the problem instead of surfacing
                 it.
+            code_bundle_hash / output_files: See generate_execution_proof.
             worker_attestation: {"payload": dict, "signature": str,
                 "public_key_pem": str} -- the node's OWN Ed25519
                 signature over its own result, made before it ever
@@ -498,6 +511,8 @@ class ExecutionVerifier:
                 attested_node_id=attested_node_id,
                 agent_id=agent_id,
                 status=execution_result.get("status", "unknown"),
+                code_bundle_hash=code_bundle_hash,
+                output_files=output_files,
             ),
             "issued_at": datetime.now(UTC).isoformat()
         }
