@@ -216,6 +216,9 @@ def main():
         coordinator.worker_leases.on_sanitize_result(node_id, ref, ok, detail)
         if getattr(coordinator, "worker_leases", None) is not None else None
     )
+    # Workers pull a job's code bundle from, and upload its output files to, the coordinator's own stores.
+    transport.servicer.code_store = coordinator.code_store
+    transport.servicer.output_store = coordinator.output_store
     transport.servicer.org_worker_cap_resolver = lambda org_id: (
         coordinator.org_worker_cap_resolver(org_id) if getattr(coordinator, "org_worker_cap_resolver", None) else 0
     )
