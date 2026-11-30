@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import http.client
+import io
 import itertools
 import json
 import os
@@ -43,6 +44,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 from datetime import datetime
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -542,7 +544,7 @@ def serve(args):
 # CLIENT SIDE: bots, phases, report
 # =============================================================================
 
-_ID_SEGMENT = {"jobs": "{id}", "nodes": "{id}", "receipts": "{id}", "invoices": "{id}", "api-keys": "{id}", "leases": "{id}"}
+_ID_SEGMENT = {"jobs": "{id}", "nodes": "{id}", "receipts": "{id}", "invoices": "{id}", "api-keys": "{id}", "leases": "{id}", "outputs": "{id}"}
 
 
 def templ(method, path):
@@ -566,6 +568,23 @@ class Api:
         self._st = []
         self._reg = threading.Lock()
         self.dist_lock = threading.Lock()
+        self._bundles = {}             # api key -> hash of the tiny code bundle uploaded for it
+
+    def bundle(self, key):
+        """The hash of a tiny code bundle uploaded for this key. A job is a command run inside uploaded code, so
+        every job submission names one; each key uploads it once."""
+        with self.dist_lock:
+            known = self._bundles.get(key)
+        if known:
+            return known
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("main.py", "print('bench')\n")
+        code, raw, _ = self.call("POST", "/code-bundles", key, label="POST /code-bundles", raw=buf.getvalue())
+        digest = json.loads(raw.decode()).get("code_bundle") if code == 200 else None
+        with self.dist_lock:
+            self._bundles[key] = digest
+        return digest
 
     def _conn(self):
         c = getattr(self.tl, "c", None)
@@ -588,7 +607,7 @@ class Api:
                 d = self.lat.setdefault(label, ThreadDist())
         return d
 
-    def call(self, method, path, key=None, body=None, label=None, headers=None):
+    def call(self, method, path, key=None, body=None, label=None, headers=None, raw=None):
         label = label or templ(method, path)
         h = {"Content-Type": "application/json"}
         if key:
@@ -596,6 +615,8 @@ class Api:
         if headers:
             h.update(headers)
         data = json.dumps(body) if body is not None else None
+        if raw is not None:                       # a zip file, not JSON
+            data, h["Content-Type"] = raw, "application/zip"
         t0 = perf()
         code, raw = 0, b""
         try:
@@ -686,7 +707,9 @@ class Load:
                 else:
                     self.send_lag.add(now - due)       # the generator itself is behind schedule
             ti = i % len(self.tenants)
-            code, doc = self.api.json("POST", "/jobs", self.key_of(ti), {"command": "echo bench", "client_reference": f"b{i}"},
+            code, doc = self.api.json("POST", "/jobs", self.key_of(ti),
+                                          {"command": "echo bench", "client_reference": f"b{i}",
+                                           "code_bundle": self.api.bundle(self.key_of(ti))},
                                           label="POST /jobs", headers={"Idempotency-Key": f"bench-{self.run_id}-{i}"})
             if code in (200, 201, 202) and isinstance(doc, dict) and doc.get("job_id"):
                 with self.accepted_lock:
@@ -816,7 +839,8 @@ def smoke(api, load, routes, tenants, with_leases=False):
     Entries named "check: ..." are behaviours rather than routes: 200 if it held, 599 if it did not."""
     key = tenants[0]["key"]
     seen = {}
-    ok, doc = api.json("POST", "/jobs", key, {"command": "echo smoke", "client_reference": "smoke-1"}, label="POST /jobs")
+    ok, doc = api.json("POST", "/jobs", key,
+                       {"command": "echo smoke", "client_reference": "smoke-1", "code_bundle": api.bundle(key)}, label="POST /jobs")
     jid = doc.get("job_id") if isinstance(doc, dict) else None
     code, wf = api.json("POST", "/workflows", key, {"name": "smoke", "jobs": [{"job_id": "a", "command": "echo a"}]}, label="POST /workflows")
     kcode, k = api.json("POST", "/auth/api-keys", key, {"name": "smoke"}, label="POST /auth/api-keys")
@@ -831,12 +855,14 @@ def smoke(api, load, routes, tenants, with_leases=False):
     if nid:
         plan += [("GET", f"/nodes/{nid}"), ("GET", f"/nodes/{nid}/enrollment-history")]
     if jid:
-        plan += [("GET", f"/jobs/{jid}"), ("GET", f"/jobs/{jid}/attempts"), ("POST", f"/jobs/{jid}/cancel"), ("POST", f"/jobs/{jid}/retry")]
+        plan += [("GET", f"/jobs/{jid}"), ("GET", f"/jobs/{jid}/attempts"), ("POST", f"/jobs/{jid}/cancel"), ("POST", f"/jobs/{jid}/retry"),
+                 ("GET", f"/jobs/{jid}/outputs"), ("GET", f"/jobs/{jid}/outputs/none.txt")]   # no outputs yet: 404, but the route is called
     if receipt_id:
         plan.append(("GET", f"/receipts/{receipt_id}"))
     if inv_id:
         plan.append(("GET", f"/billing/invoices/{inv_id}"))
     seen["POST /jobs"], seen["POST /workflows"], seen["POST /auth/api-keys"] = ok, code, kcode
+    seen["POST /code-bundles"] = 200 if api.bundle(key) else 599       # uploaded (once) for the POST /jobs above
     seen["GET /receipts"], seen["GET /billing/invoices"] = rcode, inv_code
     for method, path in plan:
         c, _, _ = api.call(method, path, key, {} if method == "POST" else None)
@@ -851,8 +877,10 @@ def smoke(api, load, routes, tenants, with_leases=False):
     # a retry with the same Idempotency-Key must return the first job / workflow, not make another
     idem = f"smoke-{time.time_ns()}"
     h = {"Idempotency-Key": idem}
-    c1, d1 = api.json("POST", "/jobs", key, {"command": "echo idem"}, label="POST /jobs (idempotent)", headers=h)
-    c2, d2 = api.json("POST", "/jobs", key, {"command": "echo idem"}, label="POST /jobs (idempotent)", headers=h)
+    c1, d1 = api.json("POST", "/jobs", key, {"command": "echo idem", "code_bundle": api.bundle(key)},
+                         label="POST /jobs (idempotent)", headers=h)
+    c2, d2 = api.json("POST", "/jobs", key, {"command": "echo idem", "code_bundle": api.bundle(key)},
+                         label="POST /jobs (idempotent)", headers=h)
     seen["check: POST /jobs Idempotency-Key replays the same job"] = 200 if (
         c1 == c2 == 200 and isinstance(d1, dict) and isinstance(d2, dict) and d1.get("job_id") == d2.get("job_id")) else 599
     wf_body = {"name": "smoke-idem", "jobs": [{"job_id": "a", "command": "echo a"}]}
