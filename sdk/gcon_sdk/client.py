@@ -158,9 +158,13 @@ class GconClient:
                     verify: Optional[Dict[str, Any]] = None,
                     idempotency_key: Optional[str] = None,
                     client_reference: Optional[str] = None,
-                    confirm_rerun: bool = False) -> Dict[str, Any]:
+                    confirm_rerun: bool = False,
+                    code_bundle: Optional[str] = None) -> Dict[str, Any]:
         """
         Submit a new job to the cluster.
+
+        `code_bundle` is required: the hash `upload_code_bundle()` returned for the code the command runs in. A
+        command without one is refused (GconAPIError, status_code 400).
 
         GCON generates the job's canonical `job_id` and returns it -- use the
         RETURNED id for get/cancel/retry. The `job_id` argument here is only
@@ -228,8 +232,23 @@ class GconClient:
             payload["verify"] = verify
         if confirm_rerun:
             payload["confirm_rerun"] = True
+        if code_bundle is not None:
+            payload["code_bundle"] = code_bundle
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         return self._request("POST", "/jobs", json=payload, headers=headers)
+
+    def upload_code_bundle(self, bundle) -> Dict[str, Any]:
+        """
+        Upload the code a job will run: a zip file, given as bytes or as the path of a .zip file. Returns
+        {"code_bundle": <sha256>, "size", "files"}; pass the hash to submit_job(code_bundle=...).
+
+        The zip is checked by the server (no absolute or ".." paths, no symbolic links, size limits) and kept for
+        your organization only. Uploading the same bytes again is harmless.
+        """
+        if not isinstance(bundle, (bytes, bytearray)):
+            with open(bundle, "rb") as fh:
+                bundle = fh.read()
+        return self._request("POST", "/code-bundles", data=bytes(bundle), headers={"Content-Type": "application/zip"})
 
     def get_job_attempts(self, job_id: str) -> List[Dict[str, Any]]:
         """Durable dispatch-attempt history for a job -- attempt
