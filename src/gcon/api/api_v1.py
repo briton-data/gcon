@@ -1689,7 +1689,8 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
         responses={400: {"model": ErrorOut}, 401: {"model": ErrorOut}, 413: {"model": ErrorOut}},
     )
     async def upload_code_bundle(request: Request, auth=Depends(require_scope("Submit workflows"))):
-        """The request body is one zip file (Content-Type application/zip). Stored for your organization only,
+        """The request body is one zip file. Send it with Content-Type application/octet-stream: the website's gateway only
+        passes a raw body of that type (this route itself does not look at the type). Stored for your organization only,
         under the sha256 of its bytes; uploading the same bytes again returns the same hash."""
         owner = auth["owner"]
         org_id = getattr(owner, "organization_id", None) if owner else None

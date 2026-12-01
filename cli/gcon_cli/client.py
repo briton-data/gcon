@@ -55,7 +55,7 @@ class Client:
 
     def upload_code(self, data):
         """Upload a zip; returns {"code_bundle": sha256, "size", "files"}. Same bytes, same hash: safe to retry."""
-        return self._req("POST", "/code-bundles", data=data, headers={"Content-Type": "application/zip"})
+        return self._req("POST", "/code-bundles", data=data, headers={"Content-Type": "application/octet-stream"})   # the website gateway only passes this type
 
     def output_bytes(self, job_id, path):
         """One output file the job wrote, as bytes."""

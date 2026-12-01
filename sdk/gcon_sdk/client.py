@@ -248,7 +248,7 @@ class GconClient:
         if not isinstance(bundle, (bytes, bytearray)):
             with open(bundle, "rb") as fh:
                 bundle = fh.read()
-        return self._request("POST", "/code-bundles", data=bytes(bundle), headers={"Content-Type": "application/zip"})
+        return self._request("POST", "/code-bundles", data=bytes(bundle), headers={"Content-Type": "application/octet-stream"})
 
     def get_job_attempts(self, job_id: str) -> List[Dict[str, Any]]:
         """Durable dispatch-attempt history for a job -- attempt

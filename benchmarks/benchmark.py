@@ -616,7 +616,7 @@ class Api:
             h.update(headers)
         data = json.dumps(body) if body is not None else None
         if raw is not None:                       # a zip file, not JSON
-            data, h["Content-Type"] = raw, "application/zip"
+            data, h["Content-Type"] = raw, "application/octet-stream"
         t0 = perf()
         code, raw = 0, b""
         try:
