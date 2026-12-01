@@ -47,7 +47,7 @@ def make_zip(entries):
 
 
 def upload(client, headers, data):
-    return client.post("/code-bundles", content=data, headers={**headers, "Content-Type": "application/zip"})
+    return client.post("/code-bundles", content=data, headers={**headers, "Content-Type": "application/octet-stream"})
 
 
 class TestUpload:

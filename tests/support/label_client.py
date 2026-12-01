@@ -38,7 +38,7 @@ class LabelClient(TestClient):
                 and isinstance(kwargs.get("json"), dict) and "code_bundle" not in kwargs["json"]):
             upload = super().request(
                 "POST", "/code-bundles", content=_tiny_bundle(),
-                headers={**(kwargs.get("headers") or {}), "Content-Type": "application/zip"},
+                headers={**(kwargs.get("headers") or {}), "Content-Type": "application/octet-stream"},
             )
             if upload.status_code == 200:   # otherwise let POST /jobs itself report the (auth, ...) problem
                 kwargs["json"] = {**kwargs["json"], "code_bundle": upload.json()["code_bundle"]}
