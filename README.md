@@ -95,7 +95,7 @@ A job is a command run inside your code, so upload the code first (one zip file)
 ```bash
 (cd my-project && zip -r ../code.zip . -x '.git/*')
 curl -X POST $GCON_URL/api/v1/code-bundles \
-  -H "Authorization: Bearer $GCON_KEY" -H "Content-Type: application/zip" --data-binary @code.zip
+  -H "Authorization: Bearer $GCON_KEY" -H "Content-Type: application/octet-stream" --data-binary @code.zip
 # {"code_bundle": "<hash>", "size": ..., "files": ...}
 
 curl -X POST $GCON_URL/api/v1/jobs \

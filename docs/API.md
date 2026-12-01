@@ -199,12 +199,12 @@ There is **no** `DELETE /jobs/{job_id}` — cancellation is a `POST` to a
 #### `POST /code-bundles`
 
 A job is a command run **inside your code**, so the code is uploaded first. The request body is one zip file
-(`Content-Type: application/zip`); the response gives its sha256, which you send as `code_bundle` when you submit.
+(`Content-Type: application/octet-stream`: the website gateway only passes a raw body of that type); the response gives its sha256, which you send as `code_bundle` when you submit.
 
 ```bash
 (cd my-project && zip -r ../code.zip . -x '.git/*')
 curl -X POST "$GCON_URL/api/v1/code-bundles" -H "Authorization: Bearer $GCON_API_KEY" \
-     -H "Content-Type: application/zip" --data-binary @code.zip
+     -H "Content-Type: application/octet-stream" --data-binary @code.zip
 # {"code_bundle": "9f2c…", "size": 1842, "files": 12}
 ```
 
