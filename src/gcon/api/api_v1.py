@@ -255,6 +255,15 @@ class JobSubmitRequest(BaseModel):
             "record give the exact commit."
         ),
     )
+    include_repo_in_receipt: bool = Field(
+        default=False,
+        description=(
+            "Only with `github`. The signed receipt always records the exact commit GCON fetched (`source_commit`, a "
+            "full 40-character SHA) and keeps `code_bundle_hash` as the binding to the bytes that ran. Set this to true "
+            "to also put the repository's name (`source_repo`) in the receipt. Receipts are shared with third "
+            "parties, so the name stays out unless you ask."
+        ),
+    )
     artifacts: Optional[List[str]] = Field(
         default=None, description="Not supported through the API: a non-empty list is refused (400). Use dataset_artifacts."
     )
@@ -702,7 +711,7 @@ def _request_fingerprint(payload) -> str:
     material = {
         name: getattr(payload, name)
         for name in ("command", "artifacts", "kind", "requires", "stages",
-                     "dataset_artifacts", "callback_url", "verify", "code_bundle", "github")
+                     "dataset_artifacts", "callback_url", "verify", "code_bundle", "github", "include_repo_in_receipt")
     }
     blob = json.dumps(material, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
@@ -1606,6 +1615,8 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
                 detail="A job needs code: upload it with POST /code-bundles and send the returned hash as code_bundle, "
                        "or name a GitHub repository with github (owner/repo@ref).",
             )
+        if payload.include_repo_in_receipt and not payload.github:
+            raise HTTPException(status_code=400, detail="include_repo_in_receipt only applies to a job that uses github.")
         if payload.github:
             try:
                 github_source.parse(payload.github)
@@ -1633,6 +1644,8 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
                     raise HTTPException(status_code=e.status, detail=e.message)
                 bundle = fetched["code_bundle"]
                 source = {"type": "github", "repo": fetched["repo"], "ref": fetched["ref"], "commit": fetched["commit"]}
+                if payload.include_repo_in_receipt:
+                    source["repo_in_receipt"] = True
                 if fetched["skipped"]:
                     source["skipped"] = fetched["skipped"]
                 submitted_source[0] = source

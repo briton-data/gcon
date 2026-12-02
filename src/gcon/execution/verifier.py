@@ -196,6 +196,8 @@ class ExecutionVerifier:
         status: Optional[str] = None,
         code_bundle_hash: Optional[str] = None,
         output_files: Optional[list] = None,
+        source_commit: Optional[str] = None,
+        source_repo: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Generate execution proof receipt.
@@ -252,6 +254,19 @@ class ExecutionVerifier:
             proof_data["code_bundle_hash"] = code_bundle_hash
         if output_files:
             proof_data["output_files"] = output_files
+        # Provenance on top of code_bundle_hash (which stays the authoritative binding to the exact bytes that ran),
+        # only for a job whose code the COORDINATOR fetched from GitHub itself: the full 40-character commit SHA it
+        # got from git (never a branch name or anything the submitter typed), and, only if the customer chose to
+        # share it, the repository's name. Absent otherwise -- never null -- so every receipt made before this
+        # existed, and every job that did not come from GitHub, is signed and checked exactly as it was. The
+        # signature covers whatever fields the proof has, so no verifier needs to know about these in advance.
+        if source_commit is not None:
+            if not (isinstance(source_commit, str) and len(source_commit) == 40
+                    and all(c in "0123456789abcdef" for c in source_commit)):
+                raise ValueError("source_commit must be a full 40-character commit SHA; refusing to sign anything else.")
+            proof_data["source_commit"] = source_commit
+            if source_repo is not None:
+                proof_data["source_repo"] = source_repo
         # key_id is folded into the signed payload itself (not just
         # attached alongside it) -- see HmacKeyring -- so it's
         # tamper-evident the same way every other proof field is: an
@@ -432,6 +447,8 @@ class ExecutionVerifier:
         worker_attestation: Optional[Dict[str, Any]] = None,
         code_bundle_hash: Optional[str] = None,
         output_files: Optional[list] = None,
+        source_commit: Optional[str] = None,
+        source_repo: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Create a complete execution receipt.
@@ -513,6 +530,8 @@ class ExecutionVerifier:
                 status=execution_result.get("status", "unknown"),
                 code_bundle_hash=code_bundle_hash,
                 output_files=output_files,
+                source_commit=source_commit,
+                source_repo=source_repo,
             ),
             "issued_at": datetime.now(UTC).isoformat()
         }

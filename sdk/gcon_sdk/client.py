@@ -160,7 +160,8 @@ class GconClient:
                     client_reference: Optional[str] = None,
                     confirm_rerun: bool = False,
                     code_bundle: Optional[str] = None,
-                    github: Optional[str] = None) -> Dict[str, Any]:
+                    github: Optional[str] = None,
+                    include_repo_in_receipt: bool = False) -> Dict[str, Any]:
         """
         Submit a new job to the cluster.
 
@@ -170,6 +171,9 @@ class GconClient:
             github: "owner/repo@ref" (a branch, a tag or a full commit SHA). GCON fetches exactly that commit from
                 github.com and runs the command in it; the response's `source` says which commit the ref
                 resolved to. A private repository needs `set_github_token()` first.
+            include_repo_in_receipt: with `github` only. The signed receipt always records the exact commit
+                (`source_commit`); True also records the repository's name (`source_repo`). Off by default
+                because receipts are shared with third parties.
 
         A command with neither is refused (GconAPIError, status_code 400).
 
@@ -243,6 +247,8 @@ class GconClient:
             payload["code_bundle"] = code_bundle
         if github is not None:
             payload["github"] = github
+        if include_repo_in_receipt:
+            payload["include_repo_in_receipt"] = True
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         return self._request("POST", "/jobs", json=payload, headers=headers)
 

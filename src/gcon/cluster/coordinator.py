@@ -1215,10 +1215,22 @@ class GCONCoordinator:
         worker uploaded (hashed here, from the bytes this coordinator received). Empty for any other job."""
         if not job.get("code_bundle"):
             return {}
-        return {
+        fields = {
             "code_bundle_hash": job["code_bundle"],
             "output_files": self.output_store.manifest(job_id, node_id),
         }
+        # Provenance for a job whose code THIS coordinator fetched from GitHub: the full commit SHA git reported
+        # (set only by github_source.fetch_bundle, never taken from the request), plus the repository's name only if
+        # the customer opted in (a receipt is shared with third parties; a private repository's name should not
+        # travel unless they say so). Anything that is not a full SHA is left out rather than signed.
+        source = job.get("source") or {}
+        commit = source.get("commit")
+        if (source.get("type") == "github" and isinstance(commit, str) and len(commit) == 40
+                and all(c in "0123456789abcdef" for c in commit)):
+            fields["source_commit"] = commit
+            if source.get("repo_in_receipt") and source.get("repo"):
+                fields["source_repo"] = source["repo"]
+        return fields
 
     def _must_sandbox(self, job):
         """
@@ -5295,7 +5307,7 @@ class GCONCoordinator:
                 "stages": proof.get("metrics", {}).get("stages", []),
                 "signature": proof.get("signature"),
                 # Only for a job that ran a code bundle (see _bundle_receipt_fields); signed into the proof.
-                **{k: proof[k] for k in ("code_bundle_hash", "output_files") if proof.get(k)},
+                **{k: proof[k] for k in ("code_bundle_hash", "output_files", "source_commit", "source_repo") if proof.get(k)},
             },
             # The node's OWN Ed25519 signature over its own result
             # (see gcon.execution.worker_identity), independent of

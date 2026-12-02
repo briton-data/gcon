@@ -45,6 +45,15 @@ def running_in_container() -> bool:
     return any(os.environ.get(name) for name in _CONTAINER_ENV_MARKERS)
 
 
+def managed_environment() -> bool:
+    """True on a managed platform (Railway, Kubernetes), where a deployment must not depend on a key file that a
+    redeploy can lose. Deliberately NOT true for any docker container (/.dockerenv): a developer's or a CI's
+    container is not a managed deployment. GCON_REQUIRE_SECRETS_KEY=1 makes any environment count as managed."""
+    if os.environ.get("GCON_REQUIRE_SECRETS_KEY", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    return any(os.environ.get(name) for name in _CONTAINER_ENV_MARKERS)
+
+
 def on_mounted_volume(path: str, is_mount: Callable[[str], bool] = os.path.ismount) -> bool:
     """True if some ancestor of `path` (below "/") is a mount point."""
     current = os.path.abspath(path)

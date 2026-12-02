@@ -263,8 +263,13 @@ def handle(req):
     run_git(["init", "-q"], workdir, plain_env, deadline)
     run_git(["fetch", "-q", "--depth=1", "--no-tags", "--no-recurse-submodules", "--", url, commit],
             workdir, net_env, deadline, watch_dir=os.path.join(workdir, ".git"), max_bytes=int(req["max_fetch_bytes"]))
+    # The commit reported back is what git says it now holds, not what was asked for or typed.
+    _, held = run_git(["rev-parse", "--verify", "FETCH_HEAD^{commit}"], workdir, plain_env, deadline)
+    held = held.decode("ascii", "replace").strip()
+    if not SHA_RE.match(held) or held != commit:
+        raise Fail("failed", "git did not return the commit that was asked for.")
     files, skipped = pack(workdir, commit, req["out_zip"], plain_env, deadline, limits)
-    return {"ok": True, "commit": commit, "size": os.path.getsize(req["out_zip"]), "files": files,
+    return {"ok": True, "commit": held, "size": os.path.getsize(req["out_zip"]), "files": files,
             "skipped": skipped[:MAX_SKIPPED_LISTED], "skipped_total": len(skipped)}
 
 

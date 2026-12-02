@@ -118,6 +118,9 @@ def fetch_bundle(code_store, org_id, source: str, token: Optional[str]) -> Dict[
             code = answer.get("code") or "failed"
             status = {"unavailable": 502, "timeout": 504}.get(code, 400)
             raise SourceError(code, str(answer.get("message") or "Fetching the repository failed."), status)
+        commit = answer.get("commit")
+        if not (isinstance(commit, str) and len(commit) == 40 and all(c in "0123456789abcdef" for c in commit)):
+            raise SourceError("failed", "Fetching the repository failed.", 502)
         with open(out_zip, "rb") as fh:
             data = fh.read()
         try:
