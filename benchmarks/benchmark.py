@@ -874,6 +874,10 @@ def smoke(api, load, routes, tenants, with_leases=False):
     seen["GET /callback-secret"] = api.call("GET", "/callback-secret", key)[0]
     sc, sec = api.json("POST", "/callback-secret", key, {})
     seen["POST /callback-secret"] = sc
+    # the organization's GitHub token (write-only): check, set a fake one, delete it again
+    seen["GET /github-token"] = api.call("GET", "/github-token", key)[0]
+    seen["PUT /github-token"] = api.call("PUT", "/github-token", key, {"token": "ghp_benchmark_not_a_real_token_0000"})[0]
+    seen["DELETE /github-token"] = api.call("DELETE", "/github-token", key)[0]
     # a retry with the same Idempotency-Key must return the first job / workflow, not make another
     idem = f"smoke-{time.time_ns()}"
     h = {"Idempotency-Key": idem}
