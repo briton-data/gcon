@@ -4,6 +4,7 @@ A workflow whose jobs break the organization's plan rules is refused as a whole,
 Before, each step was checked only when the engine reached it: the first steps ran (using compute), a later step
 that the plan does not allow then failed the workflow, and the response to the submit had already said "submitted".
 """
+import shlex
 import sys
 
 import pytest
@@ -14,7 +15,9 @@ from gcon.persistence.control_plane import ControlPlane
 from gcon.workflow.workflow import Workflow, WorkflowJob
 
 PY = sys.executable
-OK = f'{PY} -c "print(1)"'
+# Commands are read POSIX-style, so the interpreter's path is quoted: unquoted, the backslashes of a Windows path
+# (C:\Users\...\python.exe) are eaten and the allowed-program check sees a different word.
+OK = f'{shlex.quote(PY)} -c "print(1)"'
 NOT_ALLOWED = "curl http://example.com"
 
 
