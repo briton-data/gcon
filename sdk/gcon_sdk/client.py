@@ -159,12 +159,19 @@ class GconClient:
                     idempotency_key: Optional[str] = None,
                     client_reference: Optional[str] = None,
                     confirm_rerun: bool = False,
-                    code_bundle: Optional[str] = None) -> Dict[str, Any]:
+                    code_bundle: Optional[str] = None,
+                    github: Optional[str] = None) -> Dict[str, Any]:
         """
         Submit a new job to the cluster.
 
-        `code_bundle` is required: the hash `upload_code_bundle()` returned for the code the command runs in. A
-        command without one is refused (GconAPIError, status_code 400).
+        The code the command runs in is required, from one of two places (not both):
+
+            code_bundle: the hash `upload_code_bundle()` returned for the code you uploaded.
+            github: "owner/repo@ref" (a branch, a tag or a full commit SHA). GCON fetches exactly that commit from
+                github.com and runs the command in it; the response's `source` says which commit the ref
+                resolved to. A private repository needs `set_github_token()` first.
+
+        A command with neither is refused (GconAPIError, status_code 400).
 
         GCON generates the job's canonical `job_id` and returns it -- use the
         RETURNED id for get/cancel/retry. The `job_id` argument here is only
@@ -234,6 +241,8 @@ class GconClient:
             payload["confirm_rerun"] = True
         if code_bundle is not None:
             payload["code_bundle"] = code_bundle
+        if github is not None:
+            payload["github"] = github
         headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         return self._request("POST", "/jobs", json=payload, headers=headers)
 
@@ -249,6 +258,22 @@ class GconClient:
             with open(bundle, "rb") as fh:
                 bundle = fh.read()
         return self._request("POST", "/code-bundles", data=bytes(bundle), headers={"Content-Type": "application/octet-stream"})
+
+    def set_github_token(self, token: str) -> Dict[str, Any]:
+        """
+        Save your organization's GitHub token, which GCON uses only to fetch the repositories your jobs name with
+        `submit_job(github=...)`. Write-only: it is stored encrypted and no call can read it back, only check
+        (`github_token_status()`) or remove (`delete_github_token()`) it. Saving again replaces it.
+        """
+        return self._request("PUT", "/github-token", json={"token": token})
+
+    def github_token_status(self) -> Dict[str, Any]:
+        """{"configured": bool, "updated_at": str or None}. Never the token."""
+        return self._request("GET", "/github-token")
+
+    def delete_github_token(self) -> Dict[str, Any]:
+        """Delete your organization's GitHub token."""
+        return self._request("DELETE", "/github-token")
 
     def get_job_attempts(self, job_id: str) -> List[Dict[str, Any]]:
         """Durable dispatch-attempt history for a job -- attempt
