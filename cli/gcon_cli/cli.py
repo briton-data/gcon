@@ -169,6 +169,11 @@ def cmd_run(a):
             err("--github must look like owner/repo@ref, for example acme/tools@main. Nothing was queued.")
             return SPEC
         body["github"] = github
+        if getattr(a, "include_repo_in_receipt", False):
+            body["include_repo_in_receipt"] = True
+    elif getattr(a, "include_repo_in_receipt", False):
+        err("--include-repo-in-receipt only applies to --github. Nothing was queued.")
+        return SPEC
     sha = spec_sha256(body)
     zipped = None
     if a.code:
@@ -373,6 +378,7 @@ def parser():
     common(r)
     r.add_argument("--code", metavar="DIR", help="the folder your command runs in (uploaded; required unless --dry-run or --github)")
     r.add_argument("--github", metavar="OWNER/REPO@REF", help="run a GitHub repository instead of uploading a folder: ref is a branch, a tag or a full commit SHA (private repositories need `gcon github-token set`)")
+    r.add_argument("--include-repo-in-receipt", action="store_true", help="with --github: also put the repository's name in the signed receipt (the exact commit is always recorded; the name is left out unless you ask, because receipts are shared)")
     r.add_argument("--wheels", metavar="REQUIREMENTS", help="requirements file: its wheels are downloaded now and installed on the worker offline (needs --code)")
     r.add_argument("--wheels-python", default=bundle_mod.DEFAULT_PYTHON, help="Python version of the worker image (default: %(default)s)")
     r.add_argument("--wheels-platform", default=bundle_mod.DEFAULT_PLATFORM, help="platform of the worker (default: %(default)s)")
