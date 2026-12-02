@@ -638,7 +638,7 @@ class GCONCoordinator:
                 _log_line(f"[RESTORE] Failed to load the stored spec for '{job_id}': {e!r}")
                 spec = None
             if spec:
-                for key in ("kind", "requires", "verify", "stages", "dataset_artifacts", "code_bundle"):
+                for key in ("kind", "requires", "verify", "stages", "dataset_artifacts", "code_bundle", "source"):
                     if spec.get(key) is not None:
                         job[key] = spec[key]
                 if spec.get("require_sandbox") is not None:
@@ -906,7 +906,7 @@ class GCONCoordinator:
         self, job_id, command, artifacts=None, created_by=None, workflow_id=None,
         org_id=None, kind="command", requires=None, stages=None, dataset_artifacts=None,
         callback_url=None, verify=None, client_reference=None, sandbox_required=False,
-        code_bundle=None,
+        code_bundle=None, source=None,
     ):
         """
         Submit a new job to the coordinator.
@@ -1127,6 +1127,8 @@ class GCONCoordinator:
                 "verify": verify,
                 "client_reference": client_reference,
                 "code_bundle": code_bundle,
+                # Where the bundle came from when it was not uploaded: {"type": "github", "repo", "ref", "commit"}.
+                "source": source,
                 # Decided once, here, from who submitted it -- never from
                 # anything the job's own payload says.
                 "require_sandbox": bool(sandbox_required) or org_id is not None,
@@ -1169,7 +1171,7 @@ class GCONCoordinator:
                 self.control_plane.jobs.set_spec(job_id, {
                     "kind": kind, "requires": requires, "verify": verify, "stages": stages,
                     "dataset_artifacts": dataset_artifacts,
-                    "code_bundle": code_bundle,
+                    "code_bundle": code_bundle, "source": source,
                     "require_sandbox": self.jobs[job_id].get("require_sandbox"),
                 })
             except Exception as e:
@@ -3305,8 +3307,13 @@ class GCONCoordinator:
             return None
         if row is None:
             return None
+        try:
+            source = (self.control_plane.jobs.get_spec(job_id) or {}).get("source")
+        except Exception:
+            source = None
         return {
             "command": row["command"],
+            "source": source,
             "node_id": None,
             "status": row["status"],
             "artifacts": [],
@@ -4732,6 +4739,8 @@ class GCONCoordinator:
             "workflow_id": job.get("workflow_id"),
             "org_id": job.get("org_id"),
             "client_reference": job.get("client_reference"),
+            # For a job submitted with `github`: {type, repo, ref, commit}; None otherwise.
+            "source": job.get("source"),
             # Automatically measured wall-clock runtime for this
             # job (GCONAgent.execute_job), None until it finishes.
             # This is the real, always-available "compute usage"

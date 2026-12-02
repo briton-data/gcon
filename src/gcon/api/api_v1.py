@@ -41,7 +41,8 @@ from gcon.management import plans as plans_mod
 from gcon.management.request_limiter import RequestRateLimiter, env_override
 from gcon.management.auth import RESET_TOKEN_TTL_MINUTES
 from gcon.management.mailer import SmtpMailer, password_reset_message
-from gcon.transport import callback_secrets
+from gcon.cluster import github_source
+from gcon.transport import callback_secrets, github_tokens
 
 log = logging.getLogger(__name__)
 
@@ -157,6 +158,10 @@ class JobOut(BaseModel):
         description="Why a queued (pending) job has not started yet, for example that no worker is available. None once it has started.",
     )
     return_code: Optional[int] = None
+    source: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="For a job submitted with `github`: {type, repo, ref, commit}, the exact commit that ran. None otherwise.",
+    )
 
 
 class ClearJobsIn(BaseModel):
@@ -237,6 +242,17 @@ class JobSubmitRequest(BaseModel):
             "The sha256 returned by POST /code-bundles for your code. Required: a job without code is refused with a "
             "400. The command runs inside that code, in /work; files the job writes to /gcon_io/outputs (the path is "
             "also in $GCON_OUTPUT_DIR) are sent back and listed in the receipt."
+        ),
+    )
+    github: Optional[str] = Field(
+        default=None,
+        description=(
+            "Run code from GitHub instead of an uploaded bundle: `owner/repo@ref`, where ref is a branch, a tag or a "
+            "full commit SHA (a short SHA works only if it is the tip of a branch or tag). Send either this or "
+            "code_bundle, not both. GCON resolves the ref to one commit, fetches exactly that commit from "
+            "https://github.com (no submodules, symbolic links left out) and runs the command in it like an uploaded "
+            "bundle. A private repository needs your organization's token (PUT /github-token). The response and the job "
+            "record give the exact commit."
         ),
     )
     artifacts: Optional[List[str]] = Field(
@@ -321,6 +337,10 @@ class JobSubmitResponse(BaseModel):
     job_id: str
     submitted: bool = True
     client_reference: Optional[str] = None
+    source: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="For a job submitted with `github`: {type, repo, ref, commit}, the commit the ref resolved to.",
+    )
 
 
 class JobCancelResponse(BaseModel):
@@ -682,7 +702,7 @@ def _request_fingerprint(payload) -> str:
     material = {
         name: getattr(payload, name)
         for name in ("command", "artifacts", "kind", "requires", "stages",
-                     "dataset_artifacts", "callback_url", "verify", "code_bundle")
+                     "dataset_artifacts", "callback_url", "verify", "code_bundle", "github")
     }
     blob = json.dumps(material, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
@@ -1575,26 +1595,52 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
                        "the callbacks GCON sends to this callback_url.",
             )
 
-        # A job is a command run inside the customer's own code. A command with no code is refused here; a hash
-        # that is not one of THIS organization's stored bundles is refused the same way (never "exists, but it is
-        # someone else's").
-        if not payload.code_bundle:
+        # A job is a command run inside the customer's own code: an uploaded bundle, or a GitHub repository. A
+        # command with neither is refused here; a bundle hash that is not one of THIS organization's stored bundles
+        # is refused the same way (never "exists, but it is someone else's").
+        if payload.code_bundle and payload.github:
+            raise HTTPException(status_code=400, detail="Send either code_bundle or github, not both.")
+        if not payload.code_bundle and not payload.github:
             raise HTTPException(
                 status_code=400,
-                detail="A job needs code: upload it with POST /code-bundles and send the returned hash as code_bundle.",
+                detail="A job needs code: upload it with POST /code-bundles and send the returned hash as code_bundle, "
+                       "or name a GitHub repository with github (owner/repo@ref).",
             )
-        if not presentation.coordinator.code_store.exists(org_id, payload.code_bundle):
+        if payload.github:
+            try:
+                github_source.parse(payload.github)
+            except github_source.SourceError as e:
+                raise HTTPException(status_code=e.status, detail=e.message)
+        elif not presentation.coordinator.code_store.exists(org_id, payload.code_bundle):
             raise HTTPException(
                 status_code=400,
                 detail="code_bundle is not one of your uploaded bundles. Upload it with POST /code-bundles first.",
             )
 
+        submitted_source = [None]
+
         def _do_submit(job_id):
+            bundle, source = payload.code_bundle, None
+            if payload.github:
+                # Only a job that will really be created gets here (a replayed Idempotency-Key never does), so the
+                # fetch happens once. The token is read here and handed to the fetch process; it goes nowhere else.
+                try:
+                    fetched = github_source.fetch_bundle(
+                        presentation.coordinator.code_store, org_id, payload.github,
+                        github_tokens.get(presentation.coordinator.control_plane, org_id),
+                    )
+                except github_source.SourceError as e:
+                    raise HTTPException(status_code=e.status, detail=e.message)
+                bundle = fetched["code_bundle"]
+                source = {"type": "github", "repo": fetched["repo"], "ref": fetched["ref"], "commit": fetched["commit"]}
+                if fetched["skipped"]:
+                    source["skipped"] = fetched["skipped"]
+                submitted_source[0] = source
             # The same command as one of this organization's pending, running or completed jobs is not run twice
             # unless the caller says so. (A replayed Idempotency-Key never gets here: it returns the first job.)
             if org_id and not payload.confirm_rerun and presentation.coordinator.control_plane is not None:
                 same = presentation.coordinator.control_plane.jobs.find_same_command(
-                    org_id, payload.command, code_bundle=payload.code_bundle,
+                    org_id, payload.command, code_bundle=bundle,
                 )
                 if same is not None:
                     raise DuplicateJobError(same["job_id"], same["status"])
@@ -1612,7 +1658,8 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
                     callback_url=payload.callback_url,
                     verify=payload.verify,
                     client_reference=client_reference,
-                    code_bundle=payload.code_bundle,
+                    code_bundle=bundle,
+                    source=source,
                     # Everything arriving through this route is a public job:
                     # only ever dispatched to a sandboxed worker, whatever
                     # GCON_SANDBOX_POLICY says.
@@ -1640,7 +1687,8 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
         if not idempotency_key:
             job_id = _new_job_id()
             _do_submit(job_id)
-            return {"job_id": job_id, "submitted": True, "client_reference": client_reference}
+            return {"job_id": job_id, "submitted": True, "client_reference": client_reference,
+                    "source": submitted_source[0]}
 
         # Durable idempotency, scoped per-org (see IdempotencyKeyRepository).
         # Job ids are now minted here, so two concurrent requests with the same
@@ -1670,11 +1718,13 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
                     "job_id": original_id,
                     "submitted": True,
                     "client_reference": (original or {}).get("client_reference"),
+                    "source": (original or {}).get("source"),
                 }
             job_id = _new_job_id()
             _do_submit(job_id)
             presentation.record_idempotency_key(org_id, idempotency_key, job_id, request_hash)
-        return {"job_id": job_id, "submitted": True, "client_reference": client_reference}
+        return {"job_id": job_id, "submitted": True, "client_reference": client_reference,
+                "source": submitted_source[0]}
 
     class CodeBundleOut(BaseModel):
         code_bundle: str = Field(description="sha256 of the uploaded zip. Send it as code_bundle when you submit a job.")
@@ -1803,6 +1853,66 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
         return callback_secrets.rotate(
             presentation.coordinator.control_plane, org_id, updated_by=getattr(owner, "user_id", None),
         )
+
+    class GithubTokenIn(BaseModel):
+        token: str = Field(description="A GitHub token that can read the repositories your jobs will name. Sent once; it can never be read back.")
+
+    class GithubTokenStatusOut(BaseModel):
+        configured: bool
+        updated_at: Optional[str] = None
+
+    def _github_token_org(auth):
+        owner = auth["owner"]
+        org_id = getattr(owner, "organization_id", None) if owner else None
+        if not org_id:
+            raise HTTPException(status_code=400, detail="A GitHub token belongs to an organization account.")
+        if presentation.coordinator.control_plane is None:
+            raise HTTPException(status_code=503, detail="GitHub tokens are not available on this deployment.")
+        return owner, org_id
+
+    @app.get(
+        "/github-token",
+        response_model=GithubTokenStatusOut,
+        tags=["Jobs"],
+        summary="Whether your organization has a GitHub token saved",
+        description="Only whether one is saved and when. The token itself is never returned by any route.",
+        responses={400: {"model": ErrorOut}, 401: {"model": ErrorOut}},
+    )
+    def get_github_token_status(auth=Depends(require_scope("Submit workflows"))):
+        _, org_id = _github_token_org(auth)
+        return github_tokens.status(presentation.coordinator.control_plane, org_id)
+
+    @app.put(
+        "/github-token",
+        response_model=GithubTokenStatusOut,
+        tags=["Jobs"],
+        summary="Save (or replace) your organization's GitHub token",
+        description=(
+            "Used only by GCON's coordinator to fetch the repositories your jobs name with `github`. Stored encrypted; "
+            "it is never returned, logged, put in a receipt, sent in a webhook or sent to a worker. Replaces any token "
+            "already saved."
+        ),
+        responses={400: {"model": ErrorOut}, 401: {"model": ErrorOut}},
+    )
+    def put_github_token(payload: GithubTokenIn, auth=Depends(require_scope("Submit workflows"))):
+        owner, org_id = _github_token_org(auth)
+        try:
+            return github_tokens.put(
+                presentation.coordinator.control_plane, org_id, payload.token, updated_by=getattr(owner, "user_id", None),
+            )
+        except github_tokens.InvalidToken as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.delete(
+        "/github-token",
+        response_model=GithubTokenStatusOut,
+        tags=["Jobs"],
+        summary="Delete your organization's GitHub token",
+        responses={400: {"model": ErrorOut}, 401: {"model": ErrorOut}},
+    )
+    def delete_github_token(auth=Depends(require_scope("Submit workflows"))):
+        _, org_id = _github_token_org(auth)
+        return github_tokens.delete(presentation.coordinator.control_plane, org_id)
 
     @app.post(
         "/jobs/clear",
