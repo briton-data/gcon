@@ -269,6 +269,7 @@ separate upload step.
 ```
 - `github`: `"owner/repo@ref"` instead of `code_bundle` (not both). The response and `GET /jobs/{id}` then carry
   `source: {"type": "github", "repo", "ref", "commit"}`, the full commit SHA the ref resolved to.
+- `include_repo_in_receipt`: with `github` only (`400` otherwise), default `false`. The signed receipt always records the exact commit (`proof.source_commit`, a full 40-character SHA that GCON got from git, never the ref you typed); `true` also records the repository's name (`proof.source_repo`). Receipts are shared with third parties, so the name stays out unless you ask. `code_bundle_hash` remains the binding to the bytes that ran.
 - `code_bundle`: the sha256 `POST /code-bundles` returned (required unless `github` is sent, see above). The same command over different code
   is a different job: the duplicate check (`409 duplicate_job`) and `Idempotency-Key` both take the bundle into
   account.

@@ -533,7 +533,7 @@ container), anything not on a volume is lost:
 | Data directory | `GCON_DATA_DIR` (default `data`) | the databases: enrolled workers, enroll tokens, users, API keys, receipts, invoices |
 | Signing key | `GCON_HMAC_KEY_PATH` (default `keys/hmac_secret.key`) | the receipt signing key, and the root of the key that encrypts stored webhook secrets |
 
-**On Railway, attach a volume and you are done.** Railway sets
+**On Railway, attach a volume and these three locations are done** (the secrets key described below is the one other thing you must set). Railway sets
 `RAILWAY_VOLUME_MOUNT_PATH` when a volume is attached, and all three locations
 above then default to inside it (`<volume>/gcon.db`, `<volume>/keys/grpc`,
 `<volume>/keys/hmac_secret.key`) with no other setting. An explicit
@@ -572,6 +572,21 @@ coordinator and `--enroll-insecure` on the worker restore the old plaintext
 trust-on-first-use behaviour, **for local development only**: both sides print a
 loud warning, the token is readable on the network, and the worker cannot tell
 who it is enrolling with.
+
+### `GCON_SECRETS_KEY` is required on Railway and Kubernetes
+
+GCON encrypts the secrets it must read back (webhook signing secrets, organizations' GitHub tokens) with a Fernet key.
+On a managed deployment (any of `RAILWAY_ENVIRONMENT`, `RAILWAY_PROJECT_ID`, `KUBERNETES_SERVICE_HOST` set, or
+`GCON_REQUIRE_SECRETS_KEY=1`) the key **must** come from the `GCON_SECRETS_KEY` variable: the coordinator refuses to
+start without it (exit status 2 and a message saying what to do), and GCON never creates a key file there. The key file
+(`GCON_SECRETS_KEY_PATH`, default `keys/secrets.key`) is for local development and tests only.
+
+- Generate one: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+- **If the deployment already runs with a key file, set the variable to that file's contents**, not a new key. The same
+  key keeps every stored secret readable; a different key makes them unreadable.
+- **Do not change the key once secrets are stored.** GCON cannot re-encrypt stored secrets under a new key yet, so
+  there is no rotation: a new key means every organization re-saves its GitHub token and every webhook secret is lost.
+  Keep a copy of the key outside Railway.
 
 ### Running the shared worker pool
 

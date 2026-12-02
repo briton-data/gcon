@@ -42,6 +42,8 @@ A private repository needs your organization's GitHub token, saved once:
     export GCON_GITHUB_TOKEN=...      # or pipe it in: echo "$TOKEN" | gcon github-token set
     gcon github-token set             # also: gcon github-token status | delete
 
+The signed receipt records the exact commit (`source_commit`). The repository's name is left out unless you add `--include-repo-in-receipt`, because receipts are shared with third parties.
+
 The token is read from `$GCON_GITHUB_TOKEN` or stdin (a hidden prompt on a terminal), never from an argument, and cannot be
 read back from GCON. See `docs/GITHUB_SOURCE.md`.
 

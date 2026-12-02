@@ -41,7 +41,8 @@ print(client.list_jobs(client_reference="job-42"))   # find jobs by your label
 # The response says which commit the ref resolved to. Private repositories need a saved token,
 # which is write-only: it can be set, checked and deleted, never read back.
 client.set_github_token(os.environ["GITHUB_TOKEN"])
-job = client.submit_job("job-43", "python train.py", github="acme/tools@main")
+job = client.submit_job("job-43", "python train.py", github="acme/tools@main")   # receipt gets source_commit;
+                                                                                 # add include_repo_in_receipt=True for source_repo too
 print(job["source"])                # {"type": "github", "repo": "acme/tools", "ref": "main", "commit": "4f9c..."}
 print(client.github_token_status()) # {"configured": True, "updated_at": "..."}
 client.delete_github_token()

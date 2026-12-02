@@ -414,6 +414,7 @@ Lease events (published by name): `WORKER_HELD`, `WORKER_LEASE_ENDED`, `WORKER_L
 - `GCON_RECONNECT_INITIAL_BACKOFF_SECONDS` — `src/gcon/transport/config.py`
 - `GCON_RECONNECT_MAX_BACKOFF_SECONDS` — `src/gcon/transport/config.py`
 - `GCON_REQUIRE_CALLBACK_SECRET` — `src/gcon/api/api_v1.py`
+- `GCON_REQUIRE_SECRETS_KEY` — `src/gcon/persistence/durability.py`
 - `GCON_RETENTION_SWEEP_INTERVAL_SECONDS` — `src/gcon/cluster/coordinator.py`
 - `GCON_SANDBOX_POLICY` — `scripts/benchmark.py`, `scripts/run_worker.py`, `src/gcon/api/api_v1.py`, `src/gcon/cluster/coordinator.py`, `src/gcon/cluster/scheduler.py`, `src/gcon/execution/agent.py`, `src/gcon/transport/remote_node.py`
 - `GCON_SCHEDULER_MAX_RESTARTS` — `src/gcon/cluster/coordinator.py`
@@ -459,7 +460,7 @@ Lease events (published by name): `WORKER_HELD`, `WORKER_LEASE_ENDED`, `WORKER_L
 - `tests/integration/` (1): `test_multiprocess_fault_injection.py`
 - `tests/management/` (20): `test_api_key_hashed_storage.py`, `test_clear_dashboard_noise.py`, `test_client_recent_jobs.py`, `test_customer_accounts.py`, `test_deleted_user_keys_and_request_writes.py`, `test_fleet_admin.py`, `test_login_limiter_per_account.py`, `test_owner_role_protection.py`, `test_password_persistence.py`, `test_plan_management.py`, `test_plans.py`, `test_request_limiter.py`, `test_session_and_audit_privacy.py`, `test_shared_pool_admin.py`, `test_shared_pool_switch.py`, `test_token_hashed_storage.py`, `test_user_update_fields.py`, `test_username_and_status.py`, `test_webhook_secret_not_exposed.py`, `test_worker_enrollment_controls.py`
 - `tests/monitoring/` (5): `test_logging.py`, `test_observability.py`, `test_overview_scope.py`, `test_scheduler_restart.py`, `test_scheduler_status.py`
-- `tests/persistence/` (11): `test_control_plane.py`, `test_durability_warnings.py`, `test_job_deletion_keeps_receipts.py`, `test_lease_race.py`, `test_node_enrollment_audit.py`, `test_node_registration_keeps_identity.py`, `test_on_node_disconnected.py`, `test_postgres_backend.py`, `test_volume_paths.py`, `test_webhook_secret_encryption.py`, `test_webhook_unreadable_secret_does_not_stall_delivery.py`
+- `tests/persistence/` (12): `test_control_plane.py`, `test_durability_warnings.py`, `test_job_deletion_keeps_receipts.py`, `test_lease_race.py`, `test_node_enrollment_audit.py`, `test_node_registration_keeps_identity.py`, `test_on_node_disconnected.py`, `test_postgres_backend.py`, `test_secrets_key_required.py`, `test_volume_paths.py`, `test_webhook_secret_encryption.py`, `test_webhook_unreadable_secret_does_not_stall_delivery.py`
 - `tests/sdk/` (5): `test_client_billing.py`, `test_client_github.py`, `test_client_leases.py`, `test_client_new_methods.py`, `test_client_plan.py`
 - `tests/support/` (1): `test_utils.py`
 - `tests/transport/` (19): `test_code_bundle_job_flow.py`, `test_code_bundle_transfer.py`, `test_config.py`, `test_control_and_enroll_hardening.py`, `test_coordinator_receipt_attempt_linking.py`, `test_enroll_inputs_and_audit.py`, `test_enroll_rpc.py`, `test_enroll_tls.py`, `test_enroll_token_limits.py`, `test_enroll_worker_cap.py`, `test_fleet_enroll_and_sanitize.py`, `test_grpc_tenancy.py`, `test_grpc_transport.py`, `test_local_transport.py`, `test_restart_recovery_late_completion.py`, `test_tls.py`, `test_url_safety.py`, `test_webhook_signing_and_callback_secret.py`, `test_worker_attestation.py`

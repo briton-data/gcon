@@ -36,9 +36,10 @@ web app). It is **write-only**: it can be set, checked (`GET`: saved or not, and
 returns it, and it is never in a log line, an error message, a receipt, a webhook or any message to a worker.
 
 - **At rest:** sealed with Fernet (`gcon.persistence.secret_box`) in the control-plane settings, one row per
-  organization. The key comes from `GCON_SECRETS_KEY` (or, if that is unset, a key file at `GCON_SECRETS_KEY_PATH`,
-  default `./keys/secrets.key`, as for the callback secret). **Set `GCON_SECRETS_KEY` explicitly on Railway**; without it, a redeploy that loses the key file
-  makes every saved token unreadable, and the organization has to save it again.
+  organization. The key comes from `GCON_SECRETS_KEY`, which is **required on Railway and Kubernetes**: the coordinator
+  refuses to start without it (see [DEPLOYMENT.md](DEPLOYMENT.md), "`GCON_SECRETS_KEY` is required"). The key file at
+  `GCON_SECRETS_KEY_PATH` is for local development and tests only. There is **no key rotation**: GCON cannot re-encrypt
+  stored tokens under a new key yet, so do not change the key once tokens are stored.
 - **In use:** decrypted only inside the coordinator, sent to the fetch process on its standard input, and handed to
   the two git commands that talk to GitHub through the environment (`http.extraheader`), never on a command line and
   never written to `.git/config`. The fetch process runs with a minimal environment (no coordinator secrets).
@@ -71,9 +72,27 @@ returns it, and it is never in a log line, an error message, a receipt, a webhoo
 
 ## Receipts
 
-The signed receipt already binds the exact content: it records `code_bundle_hash`, and the bundle is the commit's
-files. Recording the repository and commit in the receipt itself is **a receipt change and is not built yet**; it
-waits for approval (proposed signed fields: `source_repo`, `source_commit`).
+`code_bundle_hash` stays the authoritative binding: it is the hash of the exact bytes the worker ran, and the bundle is
+the commit's files. On top of it, the signed proof of a job whose code the coordinator fetched from GitHub carries
+provenance:
+
+| Field | When | Value |
+|---|---|---|
+| `source_commit` | always, for a `github` job | the full 40-character commit SHA that **git reported** after the fetch. Never a branch name, never the text the submitter typed |
+| `source_repo` | only if the job was submitted with `include_repo_in_receipt` | `owner/repo` |
+
+- **Only what the coordinator itself fetched.** The commit comes from the fetch process, which reads it back from git
+  (`rev-parse FETCH_HEAD`) and refuses if it is not the commit asked for; the coordinator refuses any answer that is not
+  a full lowercase SHA; and the signer refuses to sign anything else. A job with an uploaded bundle has neither field.
+- **Absent, not null.** The fields exist only when they apply. Every receipt made before this, and every job that did not
+  come from GitHub, is signed and checked exactly as before. The signature is an HMAC over whatever fields the proof has,
+  so no verifier needs a list of fields and there is no receipt schema version to bump: removing `source_commit` from a
+  new receipt, or changing it, breaks the signature (tested), and an old receipt verifies as it always did (tested).
+- **The repository name is opt-in.** Receipts are shared with third parties and a private repository's name could leak,
+  so `source_repo` is left out unless the customer asks: `include_repo_in_receipt: true` on the job, `--include-repo-in-receipt`
+  in the CLI, `include_repo_in_receipt=True` in the SDK. It is a per-job choice (default off) and only valid with `github`
+  (`400` otherwise). The commit SHA alone is always recorded.
+- Both single-worker and replicated (verified) jobs get the fields; `GET /receipts/{id}` shows them in `proof`.
 
 ## Tests
 
