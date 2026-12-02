@@ -87,6 +87,13 @@ def main():
     apply_log_format_from_env()
     logger = logging.getLogger("gcon.run_coordinator")
 
+    from gcon.persistence import secret_box
+    try:
+        secret_box.require_key_in_managed_environment()
+    except secret_box.SecretsKeyRequired as exc:
+        logger.critical("%s", exc)
+        sys.exit(2)
+
     from gcon.config import describe_persistence
     persistence = describe_persistence()
     (logger.info if persistence["durable"] else logger.warning)(
