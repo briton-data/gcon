@@ -284,6 +284,11 @@ class TestFetchBundleAroundTheProcess:
         result, _ = self.run_with(monkeypatch, store, {"ok": False, "code": TOKEN, "message": "m"})
         assert TOKEN not in caplog.text
 
+    @pytest.mark.parametrize("commit", ["main", "abc123", "A" * 40, "", None])
+    def test_a_commit_that_is_not_a_full_sha_is_never_accepted_from_the_fetch_process(self, monkeypatch, store, commit):
+        result, _ = self.run_with(monkeypatch, store, {"ok": True, "commit": commit})
+        assert isinstance(result, gs.SourceError)
+
     def test_without_git_installed_it_says_so_plainly_and_starts_nothing(self, monkeypatch, store):
         monkeypatch.setattr(gs.shutil, "which", lambda name: None)
         result, seen = self.run_with(monkeypatch, store)
@@ -293,6 +298,31 @@ class TestFetchBundleAroundTheProcess:
     def test_bad_source_never_starts_a_process(self, monkeypatch, store):
         result, seen = self.run_with(monkeypatch, store, source="not a source")
         assert result.code == "bad_source" and not seen
+
+
+class TestCommitIsWhatGitHolds:
+    SHA = "a" * 40
+
+    def request(self, tmp_path):
+        return {"owner": "acme", "repo": "tools", "ref": self.SHA, "token": None, "workdir": str(tmp_path),
+                "out_zip": str(tmp_path / "b.zip"), "timeout": 30, "max_fetch_bytes": 10**6, **LIMITS}
+
+    def fake(self, monkeypatch, held, tmp_path):
+        def run_git(args, cwd, env, deadline, **kw):
+            return 0, (held.encode() + b"\n" if args[0] == "rev-parse" else b"")
+        monkeypatch.setattr(gf, "run_git", run_git)
+        monkeypatch.setattr(gf, "pack", lambda *a, **k: (1, []))
+        (tmp_path / "b.zip").write_bytes(b"zip")
+
+    def test_the_answer_carries_the_commit_git_reports(self, monkeypatch, tmp_path):
+        self.fake(monkeypatch, self.SHA, tmp_path)
+        assert gf.handle(self.request(tmp_path))["commit"] == self.SHA
+
+    def test_a_different_commit_than_the_one_asked_for_is_a_failure(self, monkeypatch, tmp_path):
+        self.fake(monkeypatch, "b" * 40, tmp_path)
+        with pytest.raises(gf.Fail):
+            gf.handle(self.request(tmp_path))
+
 
 
 @pytest.mark.skipif(os.environ.get("GCON_TEST_NETWORK") != "1", reason="needs github.com (set GCON_TEST_NETWORK=1)")

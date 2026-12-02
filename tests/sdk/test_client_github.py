@@ -67,3 +67,16 @@ def test_a_badly_shaped_token_is_a_400_that_does_not_echo_it(live_server):
     with pytest.raises(GconAPIError) as e:
         client.set_github_token("nope")
     assert e.value.status_code == 400 and "nope" not in str(e.value)
+
+
+def test_include_repo_in_receipt_is_a_400_without_github(live_server, fake_fetch):
+    client, _ = _signup_and_client(live_server)
+    with pytest.raises(GconAPIError) as e:
+        client.submit_job("gh-4", "python main.py", code_bundle="a" * 64, include_repo_in_receipt=True)
+    assert e.value.status_code == 400
+
+
+def test_include_repo_in_receipt_is_accepted_with_github(live_server, fake_fetch):
+    client, _ = _signup_and_client(live_server)
+    res = client.submit_job("gh-5", "python main.py", github="acme/tools@main", include_repo_in_receipt=True)
+    assert res["source"]["commit"] == COMMIT

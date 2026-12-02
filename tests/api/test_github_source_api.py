@@ -254,3 +254,110 @@ class TestTokenNeverLeaks:
             json.dumps([e if isinstance(e, dict) else str(e) for e in coordinator.event_bus.get_events()] if hasattr(coordinator.event_bus, "get_events") else [], default=str),
         ])
         assert TOKEN not in everything
+
+
+class TestSignedReceiptProvenance:
+    """source_commit (and, only if the customer chose, source_repo) in the signed proof, on top of code_bundle_hash."""
+
+    def finish(self, client, coordinator, headers, **body):
+        job_id = submit(client, headers, **body).json()["job_id"]
+        job = coordinator.jobs[job_id]
+        node_id = "node-1"
+        coordinator.output_store.begin(job_id, node_id).commit()
+        receipt = coordinator.verifier.create_receipt(
+            job_id, node_id, {"status": "success", "runtime_seconds": 1.0, "stdout": "ok", "metrics": {}},
+            coordinator.verifier.hash_data("python train.py"), coordinator.verifier.hash_data("ok"),
+            **coordinator._bundle_receipt_fields(job_id, job, node_id),
+        )
+        coordinator.receive_receipt(job_id, receipt)
+        with coordinator.jobs_lock:
+            job["receipt_id"] = receipt["receipt_id"]
+            job["status"] = "completed"
+        return job_id, receipt
+
+    def test_the_commit_is_signed_in_and_the_repository_name_is_not_by_default(self, env, fetches):
+        client, coordinator = env
+        h = signup(client, "Acme", "a@acme.example")
+        job_id, receipt = self.finish(client, coordinator, h, github="acme/tools@main")
+        proof = receipt["proof"]
+        assert proof["source_commit"] == COMMIT and len(proof["source_commit"]) == 40
+        assert "source_repo" not in proof and len(proof["code_bundle_hash"]) == 64   # the bundle stays the binding
+        assert coordinator.verifier.validate_proof(proof)[0]
+        assert not coordinator.verifier.validate_proof(dict(proof, source_commit="1" * 40))[0]
+        shown = client.get(f"/receipts/{receipt['receipt_id']}", headers=h).json()["proof"]
+        assert shown["source_commit"] == COMMIT and "source_repo" not in shown
+
+    def test_the_repository_name_is_signed_in_only_when_the_customer_asks(self, env, fetches):
+        client, coordinator = env
+        h = signup(client, "Acme", "a@acme.example")
+        _, receipt = self.finish(client, coordinator, h, github="acme/tools@main", include_repo_in_receipt=True)
+        proof = receipt["proof"]
+        assert proof["source_repo"] == "acme/tools" and proof["source_commit"] == COMMIT
+        assert coordinator.verifier.validate_proof(proof)[0]
+        assert not coordinator.verifier.validate_proof(dict(proof, source_repo="acme/other"))[0]
+        shown = client.get(f"/receipts/{receipt['receipt_id']}", headers=h).json()["proof"]
+        assert shown["source_repo"] == "acme/tools"
+
+    def test_what_the_submitter_typed_never_reaches_the_proof(self, env, fetches):
+        client, coordinator = env
+        h = signup(client, "Acme", "a@acme.example")
+        _, receipt = self.finish(client, coordinator, h, github="acme/tools@a-branch-name")
+        assert "a-branch-name" not in json.dumps(receipt["proof"])
+
+    @pytest.mark.parametrize("claimed", ["main", "abc123", "A" * 40, "g" * 40, "a" * 41, "", None, 5])
+    def test_only_a_full_sha_is_ever_signed(self, env, claimed):
+        _, coordinator = env
+        job = {"code_bundle": "b" * 64, "source": {"type": "github", "repo": "acme/tools", "ref": "x", "commit": claimed,
+                                                   "repo_in_receipt": True}}
+        fields = coordinator._bundle_receipt_fields("j", job, "n")
+        assert "source_commit" not in fields and "source_repo" not in fields
+        if claimed is not None and isinstance(claimed, str):
+            with pytest.raises(ValueError):
+                coordinator.verifier.generate_execution_proof("j", "gpu", 1.0, "i", "o", source_commit=claimed)
+
+    def test_a_source_that_is_not_github_adds_nothing(self, env):
+        _, coordinator = env
+        job = {"code_bundle": "b" * 64, "source": {"type": "somewhere", "repo": "x/y", "commit": COMMIT}}
+        assert "source_commit" not in coordinator._bundle_receipt_fields("j", job, "n")
+
+    def test_an_uploaded_bundle_gets_the_receipt_it_always_had_with_no_null_fields(self, env):
+        client, coordinator = env
+        h = signup(client, "Acme", "a@acme.example")
+        buf = io_zip()
+        digest = client.post("/code-bundles", content=buf, headers={**h, "Content-Type": "application/octet-stream"}).json()["code_bundle"]
+        _, receipt = self.finish(client, coordinator, h, code_bundle=digest)
+        proof = receipt["proof"]
+        assert "source_commit" not in proof and "source_repo" not in proof and None not in proof.values()
+        assert coordinator.verifier.validate_proof(proof)[0]
+
+    def test_old_receipts_still_verify_and_removing_the_fields_from_a_new_one_is_caught(self, env, fetches):
+        client, coordinator = env
+        h = signup(client, "Acme", "a@acme.example")
+        old = coordinator.verifier.create_receipt(
+            "j", "n", {"status": "success", "runtime_seconds": 1.0, "stdout": "", "metrics": {}}, "i", "o",
+            code_bundle_hash="c" * 64,
+        )["proof"]                                                    # exactly the shape stage 1 made
+        assert coordinator.verifier.validate_proof(old)[0]
+        _, receipt = self.finish(client, coordinator, h, github="acme/tools@main")
+        stripped = {k: v for k, v in receipt["proof"].items() if k != "source_commit"}
+        assert not coordinator.verifier.validate_proof(stripped)[0]
+
+    def test_include_repo_in_receipt_needs_github(self, env, fetches):
+        client, _ = env
+        h = signup(client, "Acme", "a@acme.example")
+        r = submit(client, h, code_bundle="a" * 64, include_repo_in_receipt=True)
+        assert r.status_code == 400 and "github" in r.json()["detail"]
+
+    def test_the_choice_is_part_of_the_idempotency_fingerprint(self, env, fetches):
+        client, _ = env
+        h = {**signup(client, "Acme", "a@acme.example"), "Idempotency-Key": "k9"}
+        assert submit(client, h, github="acme/tools@main").status_code == 200
+        assert submit(client, h, github="acme/tools@main", include_repo_in_receipt=True).status_code == 422
+
+
+def io_zip():
+    import io
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("a.py", "1")
+    return buf.getvalue()

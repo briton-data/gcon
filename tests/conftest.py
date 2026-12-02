@@ -29,6 +29,15 @@ def _code_and_output_files_go_to_a_temporary_directory(monkeypatch, tmp_path_fac
 
 
 @pytest.fixture(autouse=True)
+def _tests_are_never_a_managed_deployment(monkeypatch):
+    """In a managed deployment (Railway, Kubernetes) GCON_SECRETS_KEY is mandatory and the key-file fallback is off
+    (tests/persistence/test_secrets_key_required.py). The suite uses the key-file fallback, so whatever the machine
+    running it sets (a Kubernetes CI runner, say) must not change that; tests of the rule set these themselves."""
+    for name in ("RAILWAY_ENVIRONMENT", "RAILWAY_PROJECT_ID", "KUBERNETES_SERVICE_HOST", "GCON_REQUIRE_SECRETS_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _mock_payment_provider_for_tests(monkeypatch):
     """Production defaults to invoicing by hand (invoices are issued, not charged). The payment tests exercise the mock
     provider, so the suite selects it; tests of the default itself remove the variable (see tests/billing/test_invoice_by_hand.py)."""

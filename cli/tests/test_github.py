@@ -85,6 +85,18 @@ class RunGithub(unittest.TestCase):
         self.assertIn('"github": "acme/tools@v1.2"', out)
         self.assertIsNone(Fake.last_body)
 
+    def test_the_repository_name_is_left_out_of_receipts_unless_asked(self):
+        run(["run", "--github", "acme/tools@main", "--name", "j1", "--", "python", "t.py"])
+        self.assertNotIn("include_repo_in_receipt", Fake.last_body)
+        code, _, _ = run(["run", "--github", "acme/tools@main", "--include-repo-in-receipt", "--name", "j1", "--", "python", "t.py"])
+        self.assertEqual(code, 0)
+        self.assertTrue(Fake.last_body["include_repo_in_receipt"])
+
+    def test_include_repo_in_receipt_needs_github(self):
+        code, _, err = run(["run", "--code", ".", "--include-repo-in-receipt", "--name", "j1", "--", "python", "t.py"])
+        self.assertEqual(code, cli.SPEC)
+        self.assertIn("Nothing was queued", err)
+
     def test_not_with_code_or_wheels(self):
         for extra in (["--code", "."], ["--wheels", "requirements.txt"]):
             code, _, err = run(["run", "--github", "acme/tools@main", "--name", "j1", *extra, "--", "python", "t.py"])
