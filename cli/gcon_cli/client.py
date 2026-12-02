@@ -57,6 +57,16 @@ class Client:
         """Upload a zip; returns {"code_bundle": sha256, "size", "files"}. Same bytes, same hash: safe to retry."""
         return self._req("POST", "/code-bundles", data=data, headers={"Content-Type": "application/octet-stream"})   # the website gateway only passes this type
 
+    def github_token_status(self):
+        return self._req("GET", "/github-token")
+
+    def set_github_token(self, token):
+        # retries=0: the token is sent once per call; a failed attempt is reported, not silently repeated
+        return self._req("PUT", "/github-token", retries=0, json={"token": token})
+
+    def delete_github_token(self):
+        return self._req("DELETE", "/github-token")
+
     def output_bytes(self, job_id, path):
         """One output file the job wrote, as bytes."""
         last = None

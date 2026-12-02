@@ -2,9 +2,11 @@
 0 ok | 1 job failed/cancelled | 2 verdict blocked | 3 spec/validation | 4 auth, plan, workers | 5 network/timeout
 """
 import argparse
+import getpass
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import uuid
@@ -16,6 +18,8 @@ from . import bundle as bundle_mod
 from . import shadow as shadow_mod
 
 OK, FAILED, BLOCKED, SPEC, ACCESS, NET = 0, 1, 2, 3, 4, 5
+GITHUB_SOURCE_RE = re.compile(r"^[^/@\s]+/[^/@\s]+@\S+$")   # owner/repo@ref; GCON checks it for real
+GITHUB_TOKEN_ENV = "GCON_GITHUB_TOKEN"
 BAD_LEVELS = "disputed,invalid,attestation_mismatch,policy_violation"
 LEVELS = {  # same wording as the GCON dashboard
     "verified": "Verified: every applicable check passed.",
@@ -85,6 +89,9 @@ def level_of(rc):
 
 def summary(job, rc, sha):
     lines = ["job        %s  (%s)" % (job.get("job_id"), job.get("status")), "node       %s" % (job.get("node_id") or "-")]
+    src = job.get("source")
+    if isinstance(src, dict) and src.get("commit"):
+        lines.append("source     github %s@%s  commit %s" % (src.get("repo"), src.get("ref"), src["commit"]))
     if rc:
         lvl = level_of(rc)
         lines += ["receipt    %s" % rc.get("receipt_id"),
@@ -153,6 +160,15 @@ def cmd_run(a):
     except SpecError as exc:
         err("Spec problem: %s Nothing was queued." % exc)
         return SPEC
+    github = getattr(a, "github", None)
+    if github:
+        if a.code or a.wheels:
+            err("--github runs the repository as it is: do not combine it with --code or --wheels. Nothing was queued.")
+            return SPEC
+        if not GITHUB_SOURCE_RE.match(github):
+            err("--github must look like owner/repo@ref, for example acme/tools@main. Nothing was queued.")
+            return SPEC
+        body["github"] = github
     sha = spec_sha256(body)
     zipped = None
     if a.code:
@@ -170,28 +186,33 @@ def cmd_run(a):
             shown["code"] = {"files": nfiles, "bytes": len(zipped), "sha256": hashlib.sha256(zipped).hexdigest()}
         print(json.dumps(shown, indent=2))
         return OK
-    if zipped is None:
-        err("A job needs code: add --code DIR (the folder your command runs in, usually --code .). Nothing was queued.")
+    if zipped is None and not github:
+        err("A job needs code: add --code DIR (the folder your command runs in, usually --code .) or "
+            "--github owner/repo@ref. Nothing was queued.")
         return SPEC
     try:
         client = Client(base_url=a.url)
         key = a.idempotency_key or idem_key(body)
         if a.rerun:
             body["confirm_rerun"] = True
-        try:
-            up = client.upload_code(zipped)
-        except ApiError as exc:
-            if exc.status in (400, 413):
-                err("GCON did not accept the code: %s Nothing was queued." % exc.detail)
-                return SPEC
-            return handle_submit_error(exc)
-        body["code_bundle"] = up["code_bundle"]
-        err("uploaded code: %d file(s), %d bytes (%s)" % (up.get("files", nfiles), up.get("size", len(zipped)), up["code_bundle"][:12]))
+        if zipped is not None:
+            try:
+                up = client.upload_code(zipped)
+            except ApiError as exc:
+                if exc.status in (400, 413):
+                    err("GCON did not accept the code: %s Nothing was queued." % exc.detail)
+                    return SPEC
+                return handle_submit_error(exc)
+            body["code_bundle"] = up["code_bundle"]
+            err("uploaded code: %d file(s), %d bytes (%s)" % (up.get("files", nfiles), up.get("size", len(zipped)), up["code_bundle"][:12]))
         try:
             res = client.submit(body, key)
         except ApiError as exc:
             return handle_submit_error(exc)
         job_id = res.get("job_id")
+        src = res.get("source")
+        if isinstance(src, dict) and src.get("commit"):
+            err("github %s@%s resolved to commit %s" % (src.get("repo"), src.get("ref"), src["commit"]))
         err("submitted %s (idempotency key %s)" % (job_id, key))
         if a.no_wait:
             print(json.dumps(res) if a.json else job_id)
@@ -273,6 +294,42 @@ def cmd_receipt(a):
     return OK
 
 
+def read_github_token():
+    """The token, from $GCON_GITHUB_TOKEN or stdin (a hidden prompt when stdin is a terminal). Never from an argument,
+    so it cannot end up in shell history or a process list."""
+    token = os.environ.get(GITHUB_TOKEN_ENV)
+    if not token:
+        token = getpass.getpass("GitHub token (input is hidden): ") if sys.stdin.isatty() else sys.stdin.readline()
+    return (token or "").strip()
+
+
+def cmd_github_token(a):
+    try:
+        client = Client(base_url=a.url)
+        if a.action == "set":
+            token = read_github_token()
+            if not token:
+                err("No token given. Set $%s or pipe the token in on stdin. Nothing was saved." % GITHUB_TOKEN_ENV)
+                return SPEC
+            res = client.set_github_token(token)
+            err("GitHub token saved. GCON can read it back to nobody; it is used only to fetch your repositories.")
+        elif a.action == "delete":
+            res = client.delete_github_token()
+            err("GitHub token deleted.")
+        else:
+            res = client.github_token_status()
+    except ApiError as exc:
+        err("GCON error: %s" % exc.detail)
+        return SPEC if exc.status in (400, 422) else (ACCESS if exc.status in (401, 403, 429) else NET)
+    except NetworkError as exc:
+        err("Network problem: %s" % exc)
+        return NET
+    if a.action == "status":
+        print("GitHub token: %s%s" % ("saved" if res.get("configured") else "not saved",
+                                       " (updated %s)" % res["updated_at"] if res.get("updated_at") else ""))
+    return OK
+
+
 def cmd_shadow(a):
     cmd = list(a.command)
     if cmd and cmd[0] == "--":
@@ -314,7 +371,8 @@ def parser():
 
     r = sub.add_parser("run", help="submit a job, wait, print the receipt")
     common(r)
-    r.add_argument("--code", metavar="DIR", help="the folder your command runs in (uploaded; required unless --dry-run)")
+    r.add_argument("--code", metavar="DIR", help="the folder your command runs in (uploaded; required unless --dry-run or --github)")
+    r.add_argument("--github", metavar="OWNER/REPO@REF", help="run a GitHub repository instead of uploading a folder: ref is a branch, a tag or a full commit SHA (private repositories need `gcon github-token set`)")
     r.add_argument("--wheels", metavar="REQUIREMENTS", help="requirements file: its wheels are downloaded now and installed on the worker offline (needs --code)")
     r.add_argument("--wheels-python", default=bundle_mod.DEFAULT_PYTHON, help="Python version of the worker image (default: %(default)s)")
     r.add_argument("--wheels-platform", default=bundle_mod.DEFAULT_PLATFORM, help="platform of the worker (default: %(default)s)")
@@ -340,6 +398,10 @@ def parser():
     h.add_argument("--report", metavar="FILE", help="write a JSON report")
     h.add_argument("command", nargs="*", help="after --, your command")
     h.set_defaults(fn=cmd_shadow)
+
+    g = sub.add_parser("github-token", help="save, check or delete your organization's GitHub token (write-only: it can never be read back)")
+    g.add_argument("action", choices=["set", "status", "delete"], help="set reads the token from $GCON_GITHUB_TOKEN or stdin, never from an argument")
+    g.set_defaults(fn=cmd_github_token)
 
     x = sub.add_parser("receipt", help="show a receipt by job id (job_...) or receipt id")
     x.add_argument("id")
