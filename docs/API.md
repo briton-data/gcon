@@ -188,6 +188,7 @@ the node isn't currently registered.
 | `GET` | `/jobs` | `View monitoring` | List all jobs |
 | `GET` | `/jobs/{job_id}` | `View monitoring` | Get one job |
 | `POST` | `/code-bundles` | `Submit workflows` | Upload the code a job runs in |
+| `GET` `PUT` `DELETE` | `/github-token` | `Submit workflows` | Check, save or delete your organization's GitHub token (write-only) |
 | `POST` | `/jobs` | `Submit workflows` | Submit a new job |
 | `POST` | `/jobs/{job_id}/cancel` | `Submit workflows` | Cancel a running job |
 | `GET` | `/jobs/{job_id}/outputs` | `View monitoring` | List the files a job wrote |
@@ -233,8 +234,9 @@ curl -X POST "$GCON_URL/api/v1/code-bundles" -H "Authorization: Bearer $GCON_API
   "code_bundle": "9f2c…"
 }
 ```
-**`code_bundle` is required.** A command with no code is refused with `400`, so is a hash that is not one of your
-uploaded bundles. The command runs in `/work`, inside your code.
+**Code is required, from one of two places:** `code_bundle` (a bundle you uploaded) or `github` (`owner/repo@ref`,
+see [GitHub source](#run-code-from-github)). A command with neither is refused with `400`, so is a request with both,
+and so is a hash that is not one of your uploaded bundles. The command runs in `/work`, inside your code.
 **You do not choose the job's id.** GCON generates the canonical `job_id`
 (`job_<32 hex>`) and returns it; use the *returned* id for every later call.
 `client_reference` is your own label for the job (up to 128 printable
@@ -265,7 +267,9 @@ separate upload step.
   "callback_url": "https://example.com/gcon-webhook"
 }
 ```
-- `code_bundle`: the sha256 `POST /code-bundles` returned (required, see above). The same command over different code
+- `github`: `"owner/repo@ref"` instead of `code_bundle` (not both). The response and `GET /jobs/{id}` then carry
+  `source: {"type": "github", "repo", "ref", "commit"}`, the full commit SHA the ref resolved to.
+- `code_bundle`: the sha256 `POST /code-bundles` returned (required unless `github` is sent, see above). The same command over different code
   is a different job: the duplicate check (`409 duplicate_job`) and `Idempotency-Key` both take the bundle into
   account.
 - `kind`: `"command"` (default, unstructured), `"resourced"` (adds
@@ -355,6 +359,36 @@ of artifact objects; fetch `/artifacts` separately for file details.
 { "job_id": "my-job-001", "cancelled": true, "process_killed": false }
 ```
 **Errors:** `400` if the job can't be cancelled (already finished, etc.).
+
+#### Run code from GitHub
+
+Instead of uploading a folder, a job can name a repository: `"github": "acme/tools@main"`. The ref is a branch, a tag
+or a full 40-character commit SHA (a short SHA works only if it is the tip of a branch or tag). GCON resolves it to
+one commit, fetches exactly that commit from `https://github.com` and stores it as an ordinary bundle, so from there
+the job is the same as an uploaded one: the worker pulls the bundle by its hash and never learns that GitHub was
+involved. The same commit always gives the same bundle hash. Full details, limits and the security model are in
+[GITHUB_SOURCE.md](GITHUB_SOURCE.md).
+
+```json
+{ "command": "python train.py", "github": "acme/tools@4f9c2a1d5e0b8a7c6d5e4f3a2b1c0d9e8f7a6b5c" }
+```
+
+Response: `{ "job_id": "...", "submitted": true, "source": { "type": "github", "repo": "acme/tools", "ref": "4f9c...", "commit": "4f9c..." } }`.
+The fetch happens during the request, so a submit can take a few seconds (up to the timeout). A repository GCON
+cannot use creates **no job**: `400` (not found, or private and your token cannot read it; bad ref; too large;
+unsupported), `502` (GitHub unreachable), `504` (took too long), `503` (busy, or not available on this deployment).
+Symbolic links and submodule entries are left out of the bundle and listed in `source.skipped`.
+
+| Method | Path | Scope | Summary |
+|---|---|---|---|
+| `GET` | `/github-token` | `Submit workflows` | Whether your organization has a token saved, and when (never the token) |
+| `PUT` | `/github-token` | `Submit workflows` | Save it, or replace it: body `{ "token": "..." }` |
+| `DELETE` | `/github-token` | `Submit workflows` | Delete it |
+
+A public repository needs no token. For a private one, save a token that can read it (a fine-grained token with
+read-only "Contents" access is enough). The token is stored encrypted, is used only by the coordinator to fetch your
+code, and is **never returned** by any route, written to a log, put in a receipt or webhook, or sent to a worker: it
+can be replaced or deleted, not read. All three routes need a key that belongs to an organization (`400` otherwise).
 
 #### Callback signing secret
 
@@ -823,7 +857,7 @@ except GconAPIError as e:
 
 ### Command-line tool
 
-`cli/` is a small command-line client (`gcon run`, `gcon shadow`, `gcon receipt`, plus a GitHub Action) for the same API. `gcon run --code .` zips your folder, uploads it (`POST /code-bundles`), submits the job with the hash, and with `--out DIR` downloads the files the job wrote (checked against the receipt's sha256). It also calls `GET /jobs/{id}` and `GET /receipts/{id}`, sends an `Idempotency-Key` on submit, and sends `confirm_rerun` only when you pass `--rerun`. `gcon shadow` and the GitHub Action do not attach code yet, so the API refuses their jobs. It maps API answers to exit codes: `409 duplicate_job` and `400`/`422` to 3, `401`/`403`/`429` and a `409` that reports `workers_needed` to 4. See [`cli/README.md`](../cli/README.md).
+`cli/` is a small command-line client (`gcon run`, `gcon shadow`, `gcon receipt`, plus a GitHub Action) for the same API. `gcon run --github owner/repo@ref` runs a repository instead, and `gcon github-token set|status|delete` manages the token. `gcon run --code .` zips your folder, uploads it (`POST /code-bundles`), submits the job with the hash, and with `--out DIR` downloads the files the job wrote (checked against the receipt's sha256). It also calls `GET /jobs/{id}` and `GET /receipts/{id}`, sends an `Idempotency-Key` on submit, and sends `confirm_rerun` only when you pass `--rerun`. `gcon shadow` and the GitHub Action do not attach code yet, so the API refuses their jobs. It maps API answers to exit codes: `409 duplicate_job` and `400`/`422` to 3, `401`/`403`/`429` and a `409` that reports `workers_needed` to 4. See [`cli/README.md`](../cli/README.md).
 
 ---
 

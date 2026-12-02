@@ -37,6 +37,15 @@ job = client.submit_job("job-42", "python train.py")
 print(client.get_job(job["job_id"]))
 print(client.list_jobs(client_reference="job-42"))   # find jobs by your label
 
+# Run a GitHub repository instead of an uploaded bundle (a branch, a tag or a full commit SHA).
+# The response says which commit the ref resolved to. Private repositories need a saved token,
+# which is write-only: it can be set, checked and deleted, never read back.
+client.set_github_token(os.environ["GITHUB_TOKEN"])
+job = client.submit_job("job-43", "python train.py", github="acme/tools@main")
+print(job["source"])                # {"type": "github", "repo": "acme/tools", "ref": "main", "commit": "4f9c..."}
+print(client.github_token_status()) # {"configured": True, "updated_at": "..."}
+client.delete_github_token()
+
 # Resourced jobs (matched against node capabilities before dispatch)
 client.submit_job("job-gpu-1", "python train.py",
                    kind="resourced", requires={"gpu": True, "min_vram_gb": 12})

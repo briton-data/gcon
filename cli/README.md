@@ -31,6 +31,20 @@ puts the wheels in the upload and has the worker install them offline before you
 Files your job writes to `/gcon_io/outputs` (also in `$GCON_OUTPUT_DIR`) come back with the receipt. `--out DIR`
 downloads them to `DIR/<job id>/`; each file is checked against the sha256 in the signed receipt and is not saved if it differs.
 
+## Your code from GitHub
+
+`gcon run --github owner/repo@ref -- python train.py` runs a repository instead of a folder: the ref is a branch, a tag or a
+full commit SHA, and GCON fetches exactly that commit itself (nothing is uploaded from your machine). The command prints the
+commit the ref resolved to. Do not combine it with `--code` or `--wheels`.
+
+A private repository needs your organization's GitHub token, saved once:
+
+    export GCON_GITHUB_TOKEN=...      # or pipe it in: echo "$TOKEN" | gcon github-token set
+    gcon github-token set             # also: gcon github-token status | delete
+
+The token is read from `$GCON_GITHUB_TOKEN` or stdin (a hidden prompt on a terminal), never from an argument, and cannot be
+read back from GCON. See `docs/GITHUB_SOURCE.md`.
+
 `gcon shadow` and the GitHub Action do not attach code yet, so the API refuses their jobs (shadow reports `not_comparable`).
 `--code` is required except with `--dry-run`. The spec file fields `code` and `outputs` are still refused: use the flags.
 

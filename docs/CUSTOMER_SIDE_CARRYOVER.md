@@ -291,6 +291,10 @@ reverse Round 7 for that one place; it needs an explicit yes.
 
 When a job ends, files it wrote to `/gcon_io/outputs` are listed by `GET /jobs/{id}/outputs` (`[{path, sha256, size}]`) and downloaded with `GET /jobs/{id}/outputs/{path}` (raw bytes; `404` for another organization's job). The signed receipt's `proof` gains `code_bundle_hash` and `output_files` (absent on older receipts). The duplicate check (409 `duplicate_job`) and `Idempotency-Key` now take the bundle into account, so the same command over edited code is not a duplicate. `api/gateway.js` must allow `POST /code-bundles` (a raw body, up to the bundle limit; Vercel's default body limit is smaller) and `GET /jobs/{id}/outputs...`.
 
+## Code from GitHub (2026-12-02)
+
+`POST /jobs` accepts `github: "owner/repo@ref"` **instead of** `code_bundle` (both, or neither, is `400`). The coordinator fetches the commit itself, so the website uploads nothing for this path and the 4 MB gateway limit does not apply to it; a submit can take several seconds. Response and `GET /jobs/{id}` gain `source: {type, repo, ref, commit}` (null for uploaded bundles). Errors to show as they are: `400` (not found / private and the token cannot read it / bad ref / too large), `502` (GitHub unreachable), `504` (too slow), `503` (busy, or not available on this deployment); no job is created. Token routes: `GET|PUT|DELETE /github-token` (write-only: `{configured, updated_at}`; `PUT {token}`). **Wired in gcon-web:** `github-token` is in the gateway's `AREAS`; Settings, Security tab has a "GitHub access" card (status, save/replace, delete; the field is cleared after saving and the token is never shown again). **Not wired:** the Submit Job form has no "from GitHub" option, and the docs page does not mention any of this. Details: `docs/GITHUB_SOURCE.md`.
+
 ## Repeated commands (2026-11-14)
 
 `POST /jobs` returns 409 with `code: "duplicate_job"`, `existing_job_id` and `existing_status` when the same command is already pending, running or completed. Ask the customer; to run it again send the same body with `confirm_rerun: true`.
