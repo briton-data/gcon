@@ -198,8 +198,6 @@ class TestConcurrency:
             f"the registry lock): {scan_errors[:3]}"
         )
 
-    @pytest.mark.xfail(reason="AUDIT_REPORT.md 2.3: no atomic claim_node — "
-                               "two concurrent assign_job calls can double-book one node")
     def test_no_double_dispatch_to_same_node(self, single_node_cluster):
         """
         With exactly ONE node, concurrently trigger a normal dispatch
@@ -330,23 +328,27 @@ class TestHeartbeat:
 # =======================================================================
 
 class TestCoordinatorFailover:
-    @pytest.mark.xfail(reason="AUDIT_REPORT.md 4.1: no persistence layer — "
-                               "coordinator state does not survive a restart at all")
-    def test_state_survives_simulated_restart(self, cluster):
-        coordinator, agents = cluster
-        job_id = unique_id("failover")
-        coordinator.submit_job(job_id, TRIVIAL_CMD)
-
-        # "Restart" = build a brand new coordinator, as a real process
-        # restart would. If any persistence existed, it would be loaded
-        # here (there is currently no such API to call).
+    def test_state_survives_simulated_restart(self, tmp_path):
+        # AUDIT_REPORT.md 4.1 (no persistence) no longer holds: a coordinator built on a ControlPlane records its jobs
+        # durably, and a new coordinator on the same database gets them back with restore_from_persistence().
         from gcon.cluster.coordinator import GCONCoordinator
-        new_coordinator = GCONCoordinator()
-
-        assert job_id in new_coordinator.jobs, (
-            "job did not survive a simulated coordinator restart — "
-            "no state persistence exists (AUDIT_REPORT.md 4.1)"
-        )
+        from gcon.persistence.control_plane import ControlPlane
+        path = str(tmp_path / "cp.db")
+        job_id = unique_id("failover")
+        first = GCONCoordinator(control_plane=ControlPlane(path=path))
+        first.pause_scheduler()
+        second = None
+        try:
+            first.submit_job(job_id, TRIVIAL_CMD)
+            # "Restart" = build a brand new coordinator, as a real process restart would
+            second = GCONCoordinator(control_plane=ControlPlane(path=path))
+            second.pause_scheduler()
+            second.restore_from_persistence()
+            assert job_id in second.jobs, "job did not survive a simulated coordinator restart"
+        finally:
+            first.shutdown()
+            if second is not None:
+                second.shutdown()
 
     def test_scheduler_thread_death_is_detected_by_health_service(self, cluster, monkeypatch):
         # A single crash is now recovered by the supervisor (see
