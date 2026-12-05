@@ -25,6 +25,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import time
 import urllib.error
@@ -38,6 +39,7 @@ logger = logging.getLogger(__name__)
 API = "https://api.github.com"
 GITHUB = "https://github.com"
 PENDING_SECONDS = 600
+_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}\Z")
 _RECORD = "github_app:"
 _INDEX = "github_app_installation:"
 _PENDING = "github_app_pending:"
@@ -158,6 +160,10 @@ def _sign(org_id: str, user_id: str, nonce: str, exp: int) -> str:
 def start(control_plane, org_id: str, user_id: str) -> Dict[str, str]:
     """Record a pending connection for this GCON user and return where to send the browser."""
     _require_available()
+    if not _SLUG.match(_env("GITHUB_APP_SLUG")):
+        # Usually a whole address was pasted. Sending people to GitHub with it only ends on a GitHub 404 page.
+        logger.error("GITHUB_APP_SLUG must be only the App's name from its link (for example gcon), not a web address")
+        raise GitHubAppError("misconfigured", "The GitHub App is not set up correctly on this deployment.", 502)
     nonce, exp = secrets.token_urlsafe(18), int(time.time()) + PENDING_SECONDS
     _save(control_plane, _PENDING + f"{org_id}:{user_id}", {"nonce": nonce, "exp": exp}, by=user_id)
     state = f"{nonce}.{exp}.{_sign(org_id, user_id, nonce, exp)}"
