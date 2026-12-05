@@ -153,6 +153,16 @@ class TestConnecting:
         url = client.post("/github-app/start", headers=h).json()["install_url"]
         assert url.startswith("https://github.com/apps/gcon-test/installations/new?state=")
 
+    @pytest.mark.parametrize("bad", ["https://github.com/apps/gcon.git", "github.com/apps/gcon", "gcon.git", "my app", ""])
+    def test_a_slug_that_is_not_just_the_apps_name_is_refused_clearly(self, env, gh, monkeypatch, bad):
+        client, _ = env
+        h = signup(client, "Acme", "a@acme.test")
+        monkeypatch.setenv("GITHUB_APP_SLUG", bad or " ")
+        r = client.post("/github-app/start", headers=h)
+        assert r.status_code in (502, 503)
+        assert "github.com" not in r.text
+        assert not bad.strip() or bad.strip() not in r.text
+
     def test_connect(self, env, gh):
         client, coordinator = env
         h = signup(client, "Acme", "a@acme.test")
