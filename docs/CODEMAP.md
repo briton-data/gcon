@@ -6,6 +6,7 @@ Hand-written guides are listed under *Docs*. Start with `docs/WORKERS_AND_ENROLL
 
 ## Docs
 
+- `docs/AGENT_ACCESS.md` — AI-agent access (hosted MCP server)
 - `docs/API.md` — GCON API Reference
 - `docs/ARCHITECTURE.md` — GCON Architecture
 - `docs/BUILD_LOG.md` — GCON build log
@@ -20,11 +21,15 @@ Hand-written guides are listed under *Docs*. Start with `docs/WORKERS_AND_ENROLL
 
 ## Customer API routes (organization API key)
 
-48 routes. Scopes used: `Submit workflows`, `View monitoring`.
+56 routes. Scopes used: `Submit workflows`, `View monitoring`.
 
 | Method | Path | Summary |
 |---|---|---|
 | GET | `/account/plan` | Your plan, its limits, and your current job usage |
+| GET | `/agent/consent/{request_id}` | What an assistant is asking to do, before you approve it |
+| POST | `/agent/consent/{request_id}` | Approve or deny an assistant's request |
+| GET | `/agent/grants` | The assistants you have connected |
+| DELETE | `/agent/grants/{grant_id}` | Disconnect an assistant |
 | GET | `/artifacts` | List all registered artifacts |
 | GET | `/auth/api-keys` | List this organization's API keys |
 | POST | `/auth/api-keys` | Create a new API key for this organization |
@@ -44,6 +49,10 @@ Hand-written guides are listed under *Docs*. Start with `docs/WORKERS_AND_ENROLL
 | GET | `/cluster` | Get current cluster state |
 | POST | `/code-bundles` | Upload the code a job will run |
 | GET | `/enroll/ca` | The coordinator's CA certificate and its fingerprint (public) |
+| DELETE | `/github-app` | Disconnect the GCON GitHub App |
+| GET | `/github-app` | Whether your organization has connected the GCON GitHub App |
+| POST | `/github-app/complete` | Finish connecting the GCON GitHub App |
+| POST | `/github-app/start` | Begin connecting the GCON GitHub App |
 | DELETE | `/github-token` | Delete your organization's GitHub token |
 | GET | `/github-token` | Whether your organization has a GitHub token saved |
 | PUT | `/github-token` | Save (or replace) your organization's GitHub token |
@@ -236,10 +245,15 @@ Panels (`templates/panels/`): `client_heatmap.html`, `cluster_health.html`, `clu
 
 ## Database
 
-Migrations: 1 `initial_control_plane_schema`, 2 `add_org_id_to_nodes_and_jobs`, 3 `billing_staking_webhooks_ha_retention`, 4 `receipt_verification_and_uploaded_at_indexes`, 5 `org_scoped_enroll_tokens`, 6 `telemetry_events`, 7 `node_enrollment_audit`, 8 `job_submission_idempotency_keys`, 9 `node_ed25519_public_key`, 10 `observability_history_and_incidents`, 11 `incident_ownership`, 12 `workflows`, 13 `job_client_reference_and_idempotency_fingerprint`, 14 `org_shared_pool_settings`, 15 `enroll_token_expiry_and_use_limit`, 16 `invoice_line_item_exact_price_and_order`, 17 `node_archived_at`, 18 `hosted_fleet_and_worker_leases`, 19 `workflow_submission_idempotency_keys`, 20 `hosted_invoices_and_billing_customers`, 21 `job_spec`.
+Migrations: 1 `initial_control_plane_schema`, 2 `add_org_id_to_nodes_and_jobs`, 3 `billing_staking_webhooks_ha_retention`, 4 `receipt_verification_and_uploaded_at_indexes`, 5 `org_scoped_enroll_tokens`, 6 `telemetry_events`, 7 `node_enrollment_audit`, 8 `job_submission_idempotency_keys`, 9 `node_ed25519_public_key`, 10 `observability_history_and_incidents`, 11 `incident_ownership`, 12 `workflows`, 13 `job_client_reference_and_idempotency_fingerprint`, 14 `org_shared_pool_settings`, 15 `enroll_token_expiry_and_use_limit`, 16 `invoice_line_item_exact_price_and_order`, 17 `node_archived_at`, 18 `hosted_fleet_and_worker_leases`, 19 `workflow_submission_idempotency_keys`, 20 `hosted_invoices_and_billing_customers`, 21 `job_spec`, 22 `agent_access`.
 
 ### Control plane (`cp.db`)
 
+- `agent_audit`(audit_id, at, org_id, user_id, grant_id, client_id, event, detail)
+- `agent_auth_requests`(request_id, client_id, params_json, expires_at)
+- `agent_clients`(client_id, info_json, created_at)
+- `agent_grants`(grant_id, org_id, user_id, client_id, client_name, backing_key_id, backing_secret_sealed, scopes_json, created_at, last_used_at, revoked_at)
+- `agent_secrets`(token_hash, kind, grant_id, params_json, expires_at)
 - `billing_customers`(org_id, scope, customer_id, created_at)
 - `cluster_events`(id, event_type, node_id, job_id, payload_json, created_at)
 - `coordinator_leases`(lease_name, holder_id, term, acquired_at, expires_at, updated_at)
@@ -305,6 +319,7 @@ Lease events (published by name): `WORKER_HELD`, `WORKER_LEASE_ENDED`, `WORKER_L
 ## Environment variables
 
 - `GCON_AGENT_CERT_B64` — `scripts/bulk_provision_workers.py`
+- `GCON_AGENT_CONSENT_URL` — `src/gcon/agent_access/server.py`, `src/gcon/agent_access/service.py`, `src/gcon/dashboard/web_server.py`
 - `GCON_AGENT_KEY_B64` — `scripts/bulk_provision_workers.py`, `src/gcon/execution/agent.py`
 - `GCON_ALERT_DB_WRITE_MS` — `src/gcon/monitoring/observability.py`
 - `GCON_ALERT_QUEUE_AGE_SECONDS` — `src/gcon/monitoring/observability.py`
@@ -387,6 +402,8 @@ Lease events (published by name): `WORKER_HELD`, `WORKER_LEASE_ENDED`, `WORKER_L
 - `GCON_MAX_RECEIPTS_IN_MEMORY` — `src/gcon/cluster/coordinator.py`
 - `GCON_MAX_TELEMETRY_EVENTS_IN_MEMORY` — `src/gcon/telemetry.py`
 - `GCON_MAX_WORKFLOW_JOBS` — `src/gcon/workflow/workflow_engine.py`
+- `GCON_MCP_MAX_OUTPUT_BYTES` — `src/gcon/agent_access/tools.py`
+- `GCON_MCP_REDIRECT_URIS` — `src/gcon/agent_access/service.py`
 - `GCON_METRICS_RETENTION_HOURS` — `src/gcon/monitoring/observability.py`
 - `GCON_METRICS_SNAPSHOT_INTERVAL_SECONDS` — `src/gcon/monitoring/observability.py`
 - `GCON_MIN_NODE_STAKE` — `src/gcon/execution/staking.py`
@@ -408,6 +425,7 @@ Lease events (published by name): `WORKER_HELD`, `WORKER_LEASE_ENDED`, `WORKER_L
 - `GCON_PRICE_OWN_WORKER_GPU_SECOND_CENTS` — `src/gcon/billing/pricing.py`
 - `GCON_PRICE_RECEIPT_CENTS` — `src/gcon/billing/pricing.py`
 - `GCON_PRICE_VERIFICATION_CHECK_CENTS` — `src/gcon/billing/pricing.py`
+- `GCON_PUBLIC_URL` — `src/gcon/agent_access/server.py`, `src/gcon/agent_access/service.py`, `src/gcon/dashboard/web_server.py`
 - `GCON_QUARANTINE_AFTER_FAILURES` — `src/gcon/cluster/coordinator.py`, `src/gcon/cluster/registry.py`
 - `GCON_QUEUE_TIMEOUT_SECONDS` — `src/gcon/cluster/coordinator.py`
 - `GCON_RECONNECT_BACKOFF_MULTIPLIER` — `src/gcon/transport/config.py`
@@ -420,7 +438,7 @@ Lease events (published by name): `WORKER_HELD`, `WORKER_LEASE_ENDED`, `WORKER_L
 - `GCON_SCHEDULER_MAX_RESTARTS` — `src/gcon/cluster/coordinator.py`
 - `GCON_SCHEDULER_RESTART_WINDOW_SECONDS` — `src/gcon/cluster/coordinator.py`, `src/gcon/monitoring/observability.py`
 - `GCON_SCHEDULER_STALL_SECONDS` — `src/gcon/monitoring/observability.py`
-- `GCON_SECRETS_KEY` — `src/gcon/persistence/durability.py`, `src/gcon/persistence/secret_box.py`, `src/gcon/transport/github_tokens.py`
+- `GCON_SECRETS_KEY` — `src/gcon/persistence/durability.py`, `src/gcon/persistence/secret_box.py`, `src/gcon/transport/github_app.py`, `src/gcon/transport/github_tokens.py`
 - `GCON_SECRETS_KEY_PATH` — `src/gcon/persistence/durability.py`, `src/gcon/persistence/secret_box.py`
 - `GCON_SHARED_POOL` — `src/gcon/cluster/coordinator.py`
 - `GCON_SLASH_FRACTION` — `src/gcon/execution/staking.py`
@@ -452,7 +470,7 @@ Lease events (published by name): `WORKER_HELD`, `WORKER_LEASE_ENDED`, `WORKER_L
 ## Tests
 
 - `tests/` (3): `test_benchmarks_still_run.py`, `test_codemap_current.py`, `test_gcon.py`
-- `tests/api/` (36): `test_abuse_controls.py`, `test_account_routes.py`, `test_api_cors_retry_after.py`, `test_api_rate_limit.py`, `test_artifact_scoping.py`, `test_billing_routes.py`, `test_cancel_pending_job.py`, `test_clear_jobs.py`, `test_cluster_metrics_scoping.py`, `test_code_bundles_api.py`, `test_command_meaning.py`, `test_command_rules_api.py`, `test_customer_auth_flow.py`, `test_duplicate_job_guard.py`, `test_enroll_ca_route.py`, `test_evicted_lookups_and_limits.py`, `test_github_source_api.py`, `test_health_is_scoped.py`, `test_job_and_receipt_filters.py`, `test_job_attempts_route.py`, `test_job_cancel_retry_org_isolation.py`, `test_job_submission_idempotency.py`, `test_login_hardening.py`, `test_node_enrollment_history.py`, `test_openapi_contract.py`, `test_org_required.py`, `test_password_reset_email.py`, `test_plans_api.py`, `test_policy_rejection_http.py`, `test_receipts_org_isolation.py`, `test_server_minted_job_ids.py`, `test_shared_pool_route.py`, `test_staff_plan_routes.py`, `test_verify_and_callback.py`, `test_worker_gate.py`, `test_worker_lease_routes.py`
+- `tests/api/` (38): `test_abuse_controls.py`, `test_account_routes.py`, `test_agent_access.py`, `test_api_cors_retry_after.py`, `test_api_rate_limit.py`, `test_artifact_scoping.py`, `test_billing_routes.py`, `test_cancel_pending_job.py`, `test_clear_jobs.py`, `test_cluster_metrics_scoping.py`, `test_code_bundles_api.py`, `test_command_meaning.py`, `test_command_rules_api.py`, `test_customer_auth_flow.py`, `test_duplicate_job_guard.py`, `test_enroll_ca_route.py`, `test_evicted_lookups_and_limits.py`, `test_github_app_api.py`, `test_github_source_api.py`, `test_health_is_scoped.py`, `test_job_and_receipt_filters.py`, `test_job_attempts_route.py`, `test_job_cancel_retry_org_isolation.py`, `test_job_submission_idempotency.py`, `test_login_hardening.py`, `test_node_enrollment_history.py`, `test_openapi_contract.py`, `test_org_required.py`, `test_password_reset_email.py`, `test_plans_api.py`, `test_policy_rejection_http.py`, `test_receipts_org_isolation.py`, `test_server_minted_job_ids.py`, `test_shared_pool_route.py`, `test_staff_plan_routes.py`, `test_verify_and_callback.py`, `test_worker_gate.py`, `test_worker_lease_routes.py`
 - `tests/billing/` (6): `test_billing_hardening.py`, `test_invoicing.py`, `test_invoicing_preview.py`, `test_plan_fee_and_included_usage.py`, `test_plan_terms_at_period_start.py`, `test_stripe_hosted_invoices.py`
 - `tests/cluster/` (29): `test_assurance_integration.py`, `test_code_store.py`, `test_concurrency_cap_race.py`, `test_coordinator_full.py`, `test_github_fetch.py`, `test_job_rules.py`, `test_job_runner_guard.py`, `test_job_verification.py`, `test_live_gpu_pipeline.py`, `test_max_job_attempts.py`, `test_org_isolation.py`, `test_quarantine.py`, `test_queue_wait_and_replicated_restore.py`, `test_replicated_stale_attempt.py`, `test_restart_recovery.py`, `test_sandbox_boundary.py`, `test_sandbox_policy.py`, `test_scheduler_log_flood.py`, `test_scheduler_no_eligible_node.py`, `test_shared_pool.py`, `test_submission_policy_gate.py`, `test_telemetry_lifecycle.py`, `test_untrusted_input_cannot_break_dispatch.py`, `test_worker_leases.py`, `test_worker_lost_mid_job.py`, `test_worker_overview.py`, `test_workflow_cap_and_size_and_idempotency.py`, `test_workflow_orchestration.py`, `test_workflow_plan_rules_up_front.py`
 - `tests/dashboard/` (3): `test_verify_pillar_metrics.py`, `test_websocket_hardening.py`, `test_workers_panel.py`
@@ -486,6 +504,13 @@ Lease events (published by name): `WORKER_HELD`, `WORKER_LEASE_ENDED`, `WORKER_L
 
 - `config.py` — Shared filesystem configuration for GCON's two SQLite stores:
 - `telemetry.py` — Job-lifecycle telemetry: one queryable trace per job, structured
+
+### `src/gcon/agent_access/`
+
+- `__init__.py` — AI-agent access to GCON: a hosted MCP server (Model Context Protocol) that lets an AI assistant such as Claud…
+- `server.py` — Builds the hosted MCP server and the OAuth endpoints it needs, using the official `mcp` package, as one ASGI …
+- `service.py` — Grants, consent and tokens for AI-agent access.
+- `tools.py` — The tools an AI agent gets: submit a job, see its status, list jobs, read its output, cancel it. Five, on pur…
 
 ### `src/gcon/api/`
 
@@ -590,6 +615,7 @@ Lease events (published by name): `WORKER_HELD`, `WORKER_LEASE_ENDED`, `WORKER_L
 
 ### `src/gcon/persistence/repositories/`
 
+- `agent_access.py` — AgentAccessRepository -- storage for AI-agent access (the hosted MCP server, see gcon.agent_access).
 - `billing.py`
 - `cluster_events.py`
 - `enroll_tokens.py` — EnrollTokenRepository -- durable, per-org bootstrap secrets for the
@@ -627,6 +653,7 @@ Lease events (published by name): `WORKER_HELD`, `WORKER_LEASE_ENDED`, `WORKER_L
 - `callback_secrets.py` — An organization's callback signing secret.
 - `config.py` — Configuration precedence for the transport layer: environment
 - `errors.py`
+- `github_app.py` — The GCON GitHub App: how an organization lets the coordinator read its private repositories without handing G…
 - `github_tokens.py` — An organization's GitHub token, used by the coordinator to read the organization's repositories when a job na…
 - `grpc_transport.py` — GrpcTransport — the real, network `Transport` implementation.
 - `idempotency.py` — Idempotency helpers shared by `LocalTransport`-adjacent code and

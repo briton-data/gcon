@@ -610,6 +610,20 @@ worker's host and Docker daemon dedicated to the pool.
 
 ---
 
+## GitHub App and AI-agent access (optional)
+
+Both are off until their variables are set; nothing else changes without them. Details: `docs/GITHUB_SOURCE.md` (GitHub App)
+and `docs/AGENT_ACCESS.md` (AI assistants such as Claude).
+
+| Variable | What it is |
+|---|---|
+| `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` | From the GitHub App's settings page. |
+| `GITHUB_APP_PRIVATE_KEY` | The App's downloaded PEM. A one-line value with `\n` for the line breaks works. Treat it as a secret. |
+| `GCON_PUBLIC_URL` | The address the coordinator is reached at, e.g. `https://gcon.up.railway.app` (on Railway, `RAILWAY_PUBLIC_DOMAIN` is used if this is unset). Turns on the MCP server together with the next one. |
+| `GCON_AGENT_CONSENT_URL` | The website page that asks a person to approve an assistant, e.g. `https://your-site/connect-agent`. |
+| `GCON_MCP_REDIRECT_URIS` | Optional. Extra allowed OAuth return addresses, comma separated (`/*` at the end allows one more path part). claude.ai, claude.com, ChatGPT and loopback addresses are always allowed. |
+| `GCON_MCP_MAX_OUTPUT_BYTES` | Optional. Lowers the 64 KB cap on job output returned to an agent (it cannot be raised). |
+
 ## Taking payments with Stripe
 
 GCON issues each invoice at Stripe. Stripe emails it and hosts the page where the customer pays, so card details

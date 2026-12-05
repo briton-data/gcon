@@ -47,6 +47,30 @@ returns it, and it is never in a log line, an error message, a receipt, a webhoo
   command accepts no token argument, so it cannot end up in shell history or a process list.
 - Use a fine-grained token with read-only "Contents" access to just the repositories you will run.
 
+## The GitHub App (private repositories without a personal token)
+
+An organization can instead install the GCON GitHub App (read-only **Contents**, only the repositories it picks). GCON keeps
+only the installation id. For a job that names `owner/repo@ref`, the coordinator mints a token for that one repository
+(about an hour, read-only) and uses it exactly where a saved personal token would go. The App is tried first when the
+repository belongs to the account the App is installed on and the App can read it; otherwise the saved personal token (or
+none, for a public repository) is used as before. If GitHub or the App's key is broken, the job is refused with a clear
+error rather than silently using something else.
+
+Connecting is proved, not trusted. `POST /github-app/start` (a signed-in GCON user) returns the GitHub install address.
+GitHub then returns the browser to the App's **callback URL** with `code` and `installation_id`; the website sends them to
+`POST /github-app/complete`. GCON exchanges the code, requires the signed-in GitHub user to have that installation, requires
+the installation to belong to this App and not be suspended, then discards the GitHub user's token. **GitHub does not send
+the `state` back when "Request user authorization during installation" is on**, so the protection against a forged
+callback is a pending record: `complete` is accepted only from the same GCON user who started, once, within ten minutes
+(a `state` that does come back is also checked). One installation can be connected to one GCON organization only.
+`DELETE /github-app` forgets it here; uninstalling is done on GitHub.
+
+App settings: Contents read-only, Metadata read-only, no other permissions, webhook off, "Request user authorization
+(OAuth) during installation" on, **Callback URL** = the website's GitHub callback page (GitHub does not use the Setup URL
+in this mode). Variables: see `docs/DEPLOYMENT.md`. Tests: `tests/api/test_github_app_api.py` (GitHub replaced by a
+stand-in). **Not verified against real GitHub:** the exact fields of the live responses were written from GitHub's
+documentation, not exercised.
+
 ## Limits (placeholders to confirm)
 
 | Setting | Default | Meaning |
