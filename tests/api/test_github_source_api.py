@@ -112,13 +112,19 @@ class TestTokenRoutes:
         from gcon.transport import github_tokens
         assert github_tokens.get(coordinator.control_plane, org_id) is None
 
-    @pytest.mark.parametrize("bad", ["", "short", "has a space in it 1234567890", "x" * 300, "tökén" * 6])
+    @pytest.mark.parametrize("bad", ["", "short", "has a space in it 1234567890", "x" * 300, "tökén" * 6, "1234567890123456789012345", "not-a-github-token-at-all-1234", "abcdefghijklmnopqrstuvwxyz"])
     def test_a_badly_shaped_token_is_refused_and_not_echoed(self, env, bad):
         client, _ = env
         h = signup(client, "Acme", "a@acme.example")
         r = client.put("/github-token", json={"token": bad}, headers=h)
         assert r.status_code == 400 and (bad not in r.text or bad == "")
         assert client.get("/github-token", headers=h).json()["configured"] is False
+
+    @pytest.mark.parametrize("good", ["github_pat_11ABCDEFG0abcdefghij_klmnopqrstuvwxyz0123456789", "ghp_" + "a" * 36, "gho_" + "b" * 36, "a1" * 20])
+    def test_the_shapes_github_really_issues_are_accepted(self, env, good):
+        client, _ = env
+        h = signup(client, "Acme", "a@acme.example")
+        assert client.put("/github-token", json={"token": good}, headers=h).status_code == 200
 
     def test_each_organization_has_its_own(self, env):
         client, _ = env
