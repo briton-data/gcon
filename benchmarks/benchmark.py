@@ -252,6 +252,11 @@ def serve(args):
     os.environ.setdefault("GCON_BILLING_AUTO_INVOICE", "0")       # the monthly invoicing thread is not part of what is being measured
     os.environ.setdefault("GCON_OWNER_PASSWORD", "bench-owner-pw-1")   # the staff login the dashboard bots use
     os.environ.setdefault("GCON_STRIPE_WEBHOOK_SECRET", "whsec_benchmark_only")   # so the Stripe webhook answers 400 to a forged call, not 503
+    # Placeholder GitHub App values so the /github-app routes answer as on a configured deployment (400/404 for a bad
+    # request, not 503). Nothing is ever sent to GitHub: starting only builds an address, and completing without a start is refused first.
+    for _name, _value in (("GITHUB_APP_ID", "1"), ("GITHUB_APP_SLUG", "gcon-benchmark"), ("GITHUB_APP_CLIENT_ID", "benchmark"),
+                          ("GITHUB_APP_CLIENT_SECRET", "benchmark"), ("GITHUB_APP_PRIVATE_KEY", "benchmark")):
+        os.environ.setdefault(_name, _value)
 
     from gcon.cluster.coordinator import GCONCoordinator
     from gcon.dashboard.presentation import PresentationLayer
@@ -878,6 +883,16 @@ def smoke(api, load, routes, tenants, with_leases=False):
     seen["GET /github-token"] = api.call("GET", "/github-token", key)[0]
     seen["PUT /github-token"] = api.call("PUT", "/github-token", key, {"token": "ghp_benchmark_not_a_real_token_0000"})[0]
     seen["DELETE /github-token"] = api.call("DELETE", "/github-token", key)[0]
+    # the GitHub App connection: status, start, a completion that was never started (refused before GitHub is asked), disconnect
+    seen["GET /github-app"] = api.call("GET", "/github-app", key)[0]
+    seen["POST /github-app/start"] = api.call("POST", "/github-app/start", key, {})[0]
+    seen["POST /github-app/complete"] = api.call("POST", "/github-app/complete", key, {"code": "benchmark", "installation_id": 1})[0]
+    seen["DELETE /github-app"] = api.call("DELETE", "/github-app", key)[0]
+    # AI-agent access: the connections a person has approved, and a consent request that does not exist
+    seen["GET /agent/grants"] = api.call("GET", "/agent/grants", key)[0]
+    seen["GET /agent/consent/{request_id}"] = api.call("GET", "/agent/consent/benchmark", key)[0]
+    seen["POST /agent/consent/{request_id}"] = api.call("POST", "/agent/consent/benchmark", key, {"approve": False})[0]
+    seen["DELETE /agent/grants/{grant_id}"] = api.call("DELETE", "/agent/grants/benchmark", key)[0]
     # a retry with the same Idempotency-Key must return the first job / workflow, not make another
     idem = f"smoke-{time.time_ns()}"
     h = {"Idempotency-Key": idem}
