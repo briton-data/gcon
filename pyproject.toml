@@ -43,6 +43,7 @@ dependencies = [
     "websockets",
     "grpcio>=1.82.1",
     "protobuf>=4.25.0",
+    "mcp>=2.3,<3",
 ]
 
 [project.optional-dependencies]

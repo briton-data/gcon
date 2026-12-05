@@ -16,6 +16,7 @@ jinja2
 websockets
 grpcio>=1.82.1
 protobuf>=7.35.0
+mcp>=2.3,<3
 # grpcio-tools is only needed to regenerate src/gcon/transport/proto/*_pb2*.py
 # after editing gcon_transport.proto -- not a runtime dependency.
 # grpcio-tools>=1.60.0
