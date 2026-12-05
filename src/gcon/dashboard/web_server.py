@@ -106,6 +106,37 @@ class WebServer:
                 expose_headers=["Retry-After"],
             )
         self.app.mount("/api/v1", self.api_v1_app)
+        self._mount_agent_access()
+
+    def _mount_agent_access(self):
+        """The hosted MCP server and its OAuth endpoints (gcon.agent_access). Off unless GCON_PUBLIC_URL and
+        GCON_AGENT_CONSENT_URL are set. Only the MCP server's own paths are forwarded to it, so every other path
+        (including the 404 for an unknown one) is answered exactly as before."""
+        from contextlib import asynccontextmanager
+        from starlette.routing import Route
+        from gcon.agent_access import server as agent_server
+
+        agent_access = getattr(self.api_v1_app.state, "agent_access", None)
+        built = agent_server.build(agent_access, self.api_v1_app) if agent_access is not None else None
+        if built is None:
+            return
+        mcp_app, mcp_server = built
+
+        class _Forward:
+            async def __call__(self, scope, receive, send):
+                await mcp_app(scope, receive, send)
+
+        for route in mcp_app.routes:
+            self.app.router.routes.append(Route(route.path, endpoint=_Forward()))
+        original = self.app.router.lifespan_context
+
+        @asynccontextmanager
+        async def lifespan(app):
+            async with original(app):
+                async with mcp_server.session_manager.run():
+                    yield
+
+        self.app.router.lifespan_context = lifespan
 
     @staticmethod
     def _session_cookie_is_secure(request: Request):
