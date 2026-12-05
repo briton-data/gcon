@@ -9,6 +9,7 @@ github_source.fetch_bundle, which hands it to the fetch process for the clone an
 """
 import json
 import logging
+import re
 from datetime import datetime, UTC
 from typing import Any, Dict, Optional
 
@@ -18,6 +19,9 @@ logger = logging.getLogger(__name__)
 
 _KEY_PREFIX = "github_token:"
 MIN_LENGTH, MAX_LENGTH = 20, 255
+# The shapes GitHub issues: github_pat_ (fine-grained), ghp_ (classic), gho_ / ghu_ (OAuth and user tokens), and the 40
+# hex characters classic tokens had before they were given a prefix. Anything else (a number, a word) cannot work.
+_GITHUB_TOKEN = re.compile(r"(?:(?:github_pat_|ghp_|gho_|ghu_)[A-Za-z0-9_]+|[0-9a-fA-F]{40})\Z")
 
 
 class InvalidToken(ValueError):
@@ -34,6 +38,8 @@ def check_shape(token) -> str:
     token = token.strip()
     if not (MIN_LENGTH <= len(token) <= MAX_LENGTH) or not token.isascii() or not token.isprintable() or " " in token:
         raise InvalidToken(f"That does not look like a GitHub token ({MIN_LENGTH}-{MAX_LENGTH} printable characters, no spaces).")
+    if not _GITHUB_TOKEN.match(token):
+        raise InvalidToken("That does not look like a GitHub token. Personal access tokens start with github_pat_ (fine-grained) or ghp_ (classic).")
     return token
 
 
