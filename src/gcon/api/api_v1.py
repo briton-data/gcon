@@ -42,7 +42,8 @@ from gcon.management.request_limiter import RequestRateLimiter, env_override
 from gcon.management.auth import RESET_TOKEN_TTL_MINUTES
 from gcon.management.mailer import SmtpMailer, password_reset_message
 from gcon.cluster import github_source
-from gcon.transport import callback_secrets, github_tokens
+from gcon.agent_access.service import AgentAccess, ConsentError
+from gcon.transport import callback_secrets, github_app, github_tokens
 
 log = logging.getLogger(__name__)
 
@@ -1638,7 +1639,7 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
                 try:
                     fetched = github_source.fetch_bundle(
                         presentation.coordinator.code_store, org_id, payload.github,
-                        github_tokens.get(presentation.coordinator.control_plane, org_id),
+                        _github_credential(org_id, payload.github),
                     )
                 except github_source.SourceError as e:
                     raise HTTPException(status_code=e.status, detail=e.message)
@@ -1926,6 +1927,180 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
     def delete_github_token(auth=Depends(require_scope("Submit workflows"))):
         _, org_id = _github_token_org(auth)
         return github_tokens.delete(presentation.coordinator.control_plane, org_id)
+
+    def _github_credential(org_id, source):
+        """The token the fetch of `source` uses: a short-lived token for that one repository when the organization has
+        connected the GitHub App and it covers the repository, otherwise the saved personal token (or none)."""
+        owner, repo, _ref = github_source.parse(source)
+        try:
+            token = github_app.installation_token(presentation.coordinator.control_plane, org_id, owner, repo)
+        except github_app.GitHubAppError as e:
+            raise github_source.SourceError(e.code, e.message, e.status)
+        return token or github_tokens.get(presentation.coordinator.control_plane, org_id)
+
+    class GithubAppStatusOut(BaseModel):
+        available: bool = Field(description="Whether this deployment has the GitHub App set up.")
+        connected: bool
+        account: Optional[str] = Field(default=None, description="The GitHub user or organization the App is installed on.")
+        repository_selection: Optional[str] = Field(default=None, description="'selected' or 'all'.")
+        connected_at: Optional[str] = None
+
+    class GithubAppStartOut(BaseModel):
+        install_url: str = Field(description="Send the browser here to install the App on GitHub.")
+
+    class GithubAppCompleteIn(BaseModel):
+        code: str = Field(description="The `code` GitHub put on the callback URL.")
+        installation_id: int = Field(description="The `installation_id` GitHub put on the callback URL.")
+        state: Optional[str] = Field(default=None, description="The `state` on the callback URL, if GitHub sent one.")
+
+    def _github_app_call(fn, *args):
+        try:
+            return fn(*args)
+        except github_app.GitHubAppError as e:
+            raise HTTPException(status_code=e.status, detail=e.message)
+
+    @app.get(
+        "/github-app",
+        response_model=GithubAppStatusOut,
+        tags=["Jobs"],
+        summary="Whether your organization has connected the GCON GitHub App",
+        responses={400: {"model": ErrorOut}, 401: {"model": ErrorOut}},
+    )
+    def get_github_app(auth=Depends(require_scope("Submit workflows"))):
+        _, org_id = _github_token_org(auth)
+        return github_app.status(presentation.coordinator.control_plane, org_id)
+
+    @app.post(
+        "/github-app/start",
+        response_model=GithubAppStartOut,
+        tags=["Jobs"],
+        summary="Begin connecting the GCON GitHub App",
+        description="Returns the GitHub address to send the browser to. Finish with POST /github-app/complete.",
+        responses={400: {"model": ErrorOut}, 401: {"model": ErrorOut}, 503: {"model": ErrorOut}},
+    )
+    def start_github_app(auth=Depends(require_scope("Submit workflows"))):
+        owner, org_id = _github_token_org(auth)
+        return _github_app_call(github_app.start, presentation.coordinator.control_plane, org_id, owner.user_id)
+
+    @app.post(
+        "/github-app/complete",
+        response_model=GithubAppStatusOut,
+        tags=["Jobs"],
+        summary="Finish connecting the GCON GitHub App",
+        description=(
+            "Send the `code` and `installation_id` GitHub put on the callback address. Accepted only from the person "
+            "who started the connection, once, within ten minutes, and only if the GitHub account they signed in with "
+            "has that installation."
+        ),
+        responses={400: {"model": ErrorOut}, 401: {"model": ErrorOut}, 403: {"model": ErrorOut}, 409: {"model": ErrorOut}},
+    )
+    def complete_github_app(payload: GithubAppCompleteIn, auth=Depends(require_scope("Submit workflows"))):
+        owner, org_id = _github_token_org(auth)
+        return _github_app_call(
+            github_app.complete, presentation.coordinator.control_plane, org_id, owner.user_id,
+            payload.code, payload.installation_id, payload.state,
+        )
+
+    @app.delete(
+        "/github-app",
+        response_model=GithubAppStatusOut,
+        tags=["Jobs"],
+        summary="Disconnect the GCON GitHub App",
+        description="Stops GCON using the installation. To remove the App from GitHub itself, uninstall it in GitHub's settings.",
+        responses={400: {"model": ErrorOut}, 401: {"model": ErrorOut}},
+    )
+    def delete_github_app(auth=Depends(require_scope("Submit workflows"))):
+        _, org_id = _github_token_org(auth)
+        return github_app.disconnect(presentation.coordinator.control_plane, org_id)
+
+    # ------------------------------------------------------------
+    # AI-agent access (the hosted MCP server, see gcon.agent_access). These routes are how a signed-in person approves
+    # or ends an assistant's access; they need the person's own key, and the agent never holds one.
+    # ------------------------------------------------------------
+
+    agent_access = AgentAccess(presentation.coordinator.control_plane, management) if presentation.coordinator.control_plane is not None else None
+    app.state.agent_access = agent_access
+
+    class AgentConsentOut(BaseModel):
+        client_name: str
+        redirect_host: Optional[str] = None
+        can: List[str]
+        cannot: List[str]
+
+    class AgentConsentIn(BaseModel):
+        approve: bool
+
+    class AgentConsentResultOut(BaseModel):
+        redirect_url: str = Field(description="Send the browser here: it returns the person to the assistant.")
+
+    class AgentGrantOut(BaseModel):
+        grant_id: str
+        client_name: str
+        created_at: str
+        last_used_at: Optional[str] = None
+        active: bool
+
+    def _agent_context(auth):
+        owner, org_id = _github_token_org(auth)
+        if agent_access is None:
+            raise HTTPException(status_code=503, detail="AI-agent access is not available on this deployment.")
+        return agent_access, owner, org_id
+
+    @app.get(
+        "/agent/consent/{request_id}",
+        response_model=AgentConsentOut,
+        tags=["Agents"],
+        summary="What an assistant is asking to do, before you approve it",
+        responses={401: {"model": ErrorOut}, 404: {"model": ErrorOut}},
+    )
+    def get_agent_consent(request_id: str, auth=Depends(require_scope("Submit workflows"))):
+        access, _, _ = _agent_context(auth)
+        try:
+            return access.describe_request(request_id)
+        except ConsentError as e:
+            raise HTTPException(status_code=e.status, detail=e.message)
+
+    @app.post(
+        "/agent/consent/{request_id}",
+        response_model=AgentConsentResultOut,
+        tags=["Agents"],
+        summary="Approve or deny an assistant's request",
+        description=(
+            "Approving creates a connection limited to submitting and watching your organization's jobs. It uses a "
+            "dedicated key that the assistant never receives; end it any time with DELETE /agent/grants/{grant_id}."
+        ),
+        responses={401: {"model": ErrorOut}, 404: {"model": ErrorOut}},
+    )
+    def answer_agent_consent(request_id: str, payload: AgentConsentIn, auth=Depends(require_scope("Submit workflows"))):
+        access, owner, org_id = _agent_context(auth)
+        try:
+            return {"redirect_url": access.complete_consent(request_id, org_id, owner.user_id, payload.approve)}
+        except ConsentError as e:
+            raise HTTPException(status_code=e.status, detail=e.message)
+
+    @app.get(
+        "/agent/grants",
+        response_model=List[AgentGrantOut],
+        tags=["Agents"],
+        summary="The assistants you have connected",
+        responses={401: {"model": ErrorOut}},
+    )
+    def list_agent_grants(auth=Depends(require_scope("Submit workflows"))):
+        access, owner, org_id = _agent_context(auth)
+        return access.list_grants(org_id, owner.user_id)
+
+    @app.delete(
+        "/agent/grants/{grant_id}",
+        tags=["Agents"],
+        summary="Disconnect an assistant",
+        description="Ends the connection and its dedicated key at once. Your other API keys are not affected.",
+        responses={401: {"model": ErrorOut}, 404: {"model": ErrorOut}},
+    )
+    def revoke_agent_grant(grant_id: str, auth=Depends(require_scope("Submit workflows"))):
+        access, owner, org_id = _agent_context(auth)
+        if not access.revoke_grant(org_id, owner.user_id, grant_id):
+            raise HTTPException(status_code=404, detail="Connection not found.")
+        return {"grant_id": grant_id, "active": False}
 
     @app.post(
         "/jobs/clear",
