@@ -12,6 +12,7 @@ from gcon.persistence.repositories.billing import BillingCustomerRepository, Inv
 from gcon.persistence.repositories.webhooks import WebhookRepository
 from gcon.persistence.repositories.leases import LeaseRepository
 from gcon.persistence.repositories.enroll_tokens import EnrollTokenRepository
+from gcon.persistence.repositories.agent_access import AgentAccessRepository
 from gcon.persistence.repositories.telemetry import TelemetryRepository
 from gcon.persistence.repositories.node_enrollment_audit import NodeEnrollmentAuditRepository
 from gcon.persistence.repositories.idempotency_keys import IdempotencyKeyRepository, WorkflowIdempotencyKeyRepository
@@ -28,6 +29,7 @@ from gcon.persistence.repositories.observability import (
 
 __all__ = [
     "EnrollTokenRepository",
+    "AgentAccessRepository",
     "NodeEnrollmentAuditRepository",
     "IdempotencyKeyRepository",
     "WorkflowIdempotencyKeyRepository",

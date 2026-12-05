@@ -766,4 +766,67 @@ MIGRATIONS: List[Migration] = [
             "ALTER TABLE jobs ADD COLUMN spec_json TEXT",
         ],
     ),
+    Migration(
+        version=22,
+        name="agent_access",
+        up_sql=[
+            # AI-agent access (the hosted MCP server): OAuth clients that registered themselves, authorization
+            # requests waiting for the person's consent, one-time codes, the grants people have approved, and the
+            # hashed access/refresh tokens of each grant. Only hashes of tokens and codes are stored.
+            """
+            CREATE TABLE agent_clients (
+                client_id TEXT PRIMARY KEY,
+                info_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE agent_auth_requests (
+                request_id TEXT PRIMARY KEY,
+                client_id TEXT NOT NULL,
+                params_json TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE agent_grants (
+                grant_id TEXT PRIMARY KEY,
+                org_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                client_id TEXT NOT NULL,
+                client_name TEXT NOT NULL,
+                backing_key_id TEXT NOT NULL,
+                backing_secret_sealed TEXT NOT NULL,
+                scopes_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                last_used_at TEXT,
+                revoked_at TEXT
+            )
+            """,
+            "CREATE INDEX idx_agent_grants_org ON agent_grants (org_id, user_id)",
+            """
+            CREATE TABLE agent_secrets (
+                token_hash TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                grant_id TEXT NOT NULL,
+                params_json TEXT,
+                expires_at TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX idx_agent_secrets_grant ON agent_secrets (grant_id)",
+            """
+            CREATE TABLE agent_audit (
+                audit_id TEXT PRIMARY KEY,
+                at TEXT NOT NULL,
+                org_id TEXT,
+                user_id TEXT,
+                grant_id TEXT,
+                client_id TEXT,
+                event TEXT NOT NULL,
+                detail TEXT
+            )
+            """,
+            "CREATE INDEX idx_agent_audit_org ON agent_audit (org_id, at)",
+        ],
+    ),
 ]

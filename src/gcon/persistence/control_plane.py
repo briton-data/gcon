@@ -27,6 +27,7 @@ from gcon.persistence.repositories import (
     WebhookRepository,
     LeaseRepository,
     EnrollTokenRepository,
+    AgentAccessRepository,
     TelemetryRepository,
     NodeEnrollmentAuditRepository,
     IdempotencyKeyRepository,
@@ -73,6 +74,7 @@ class ControlPlane:
         self.webhooks = WebhookRepository(self.db)
         self.leases = LeaseRepository(self.db)
         self.enroll_tokens = EnrollTokenRepository(self.db)
+        self.agent_access = AgentAccessRepository(self.db)
         self.telemetry_events = TelemetryRepository(self.db)
         self.node_enrollment_audit = NodeEnrollmentAuditRepository(self.db)
         self.idempotency_keys = IdempotencyKeyRepository(self.db)
