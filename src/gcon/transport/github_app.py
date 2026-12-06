@@ -164,10 +164,20 @@ def start(control_plane, org_id: str, user_id: str) -> Dict[str, str]:
         # Usually a whole address was pasted. Sending people to GitHub with it only ends on a GitHub 404 page.
         logger.error("GITHUB_APP_SLUG must be only the App's name from its link (for example gcon), not a web address")
         raise GitHubAppError("misconfigured", "The GitHub App is not set up correctly on this deployment.", 502)
+    # Ask GitHub which App our credentials belong to, and send people to THAT App. A configured slug that is someone
+    # else's App (App names are shared by everyone on GitHub) would otherwise have customers install a stranger's App.
+    status_code, mine = _request("GET", f"{API}/app", headers=_bearer(app_jwt()))
+    real = mine.get("slug") if status_code == 200 and isinstance(mine, dict) else None
+    if not isinstance(real, str) or not _SLUG.match(real):
+        logger.error("GitHub did not accept this App's credentials (HTTP %s): check GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY", status_code)
+        raise GitHubAppError("misconfigured", "The GitHub App is not set up correctly on this deployment.", 502)
+    if real.lower() != _env("GITHUB_APP_SLUG").lower():
+        logger.error("GITHUB_APP_SLUG is %r but this App's own slug is %r: using %r. Set GITHUB_APP_SLUG=%s",
+                     _env("GITHUB_APP_SLUG"), real, real, real)
     nonce, exp = secrets.token_urlsafe(18), int(time.time()) + PENDING_SECONDS
     _save(control_plane, _PENDING + f"{org_id}:{user_id}", {"nonce": nonce, "exp": exp}, by=user_id)
     state = f"{nonce}.{exp}.{_sign(org_id, user_id, nonce, exp)}"
-    slug = urllib.parse.quote(_env("GITHUB_APP_SLUG"), safe="")
+    slug = urllib.parse.quote(real, safe="")
     return {"install_url": f"{GITHUB}/apps/{slug}/installations/new?state={urllib.parse.quote(state, safe='')}"}
 
 

@@ -2089,8 +2089,13 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
         access, owner, org_id = _agent_context(auth)
         return access.list_grants(org_id, owner.user_id)
 
+    class AgentGrantEndedOut(BaseModel):
+        grant_id: str
+        active: bool
+
     @app.delete(
         "/agent/grants/{grant_id}",
+        response_model=AgentGrantEndedOut,
         tags=["Agents"],
         summary="Disconnect an assistant",
         description="Ends the connection and its dedicated key at once. Your other API keys are not affected.",
