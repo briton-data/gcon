@@ -1955,8 +1955,11 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
 
     def _github_app_call(fn, *args):
         try:
-            return fn(*args)
+            out = fn(*args)
+            log.info("GitHub App: %s succeeded", fn.__name__)
+            return out
         except github_app.GitHubAppError as e:
+            log.warning("GitHub App: %s was refused (%s)", fn.__name__, e.code)
             raise HTTPException(status_code=e.status, detail=e.message)
 
     @app.get(

@@ -58,7 +58,14 @@ def _env(name: str) -> str:
 
 
 def _private_key_pem() -> str:
-    return _env("GITHUB_APP_PRIVATE_KEY").replace("\\n", "\n")
+    """The App's private key as PEM, from the environment. Accepts it with real line breaks, with `\\n` for them, or with the
+    line breaks lost (a one-line paste turns them into spaces); the PEM is rebuilt from its header, body and footer."""
+    raw = _env("GITHUB_APP_PRIVATE_KEY").replace("\\n", "\n")
+    found = re.search(r"(-----BEGIN [A-Z ]*PRIVATE KEY-----)(.*?)(-----END [A-Z ]*PRIVATE KEY-----)", raw, re.S)
+    if not found:
+        return raw
+    body = re.sub(r"\s+", "", found.group(2))
+    return found.group(1) + "\n" + "\n".join(body[i:i + 64] for i in range(0, len(body), 64)) + "\n" + found.group(3) + "\n"
 
 
 def available() -> bool:
@@ -87,13 +94,16 @@ def app_jwt(now: Optional[float] = None) -> str:
         key = serialization.load_pem_private_key(_private_key_pem().encode("utf-8"), password=None)
         signature = key.sign(f"{header}.{claims}".encode("ascii"), padding.PKCS1v15(), hashes.SHA256())
     except Exception as exc:
-        logger.error("The GitHub App private key cannot be used (%s)", type(exc).__name__)
+        hint = "" if "PRIVATE KEY-----" in _private_key_pem() else (
+            ": GITHUB_APP_PRIVATE_KEY does not contain a PEM key. Put the whole contents of the .pem file GitHub downloaded "
+            "(from -----BEGIN to -----END). The SHA256: value shown on GitHub is only the key's fingerprint, not the key")
+        logger.error("The GitHub App private key cannot be used (%s)%s", type(exc).__name__, hint)
         raise GitHubAppError("misconfigured", "The GitHub App is not set up correctly on this deployment.", 502)
     return f"{header}.{claims}.{_b64url(signature)}"
 
 
 def _request(method: str, url: str, headers: Optional[Dict[str, str]] = None, json_body: Any = None,
-             form: Optional[Dict[str, str]] = None, timeout: int = 15):
+             form: Optional[Dict[str, str]] = None, timeout: int = 8):
     """One HTTPS call to GitHub -> (status, parsed JSON or {}). The only function that touches the network."""
     hdrs = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "gcon-coordinator"}
     hdrs.update(headers or {})
@@ -110,7 +120,10 @@ def _request(method: str, url: str, headers: Optional[Dict[str, str]] = None, js
             status, raw = response.status, response.read()
     except urllib.error.HTTPError as exc:
         status, raw = exc.code, exc.read()
-    except (urllib.error.URLError, TimeoutError, OSError):
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        where = urllib.parse.urlsplit(url)
+        logger.warning("GitHub could not be reached: %s %s%s (%s: %s)", method, where.netloc, where.path, type(exc).__name__,
+                       getattr(exc, "reason", None) or exc)
         raise GitHubAppError("unreachable", "GitHub could not be reached. Try again in a moment.", 502)
     try:
         body = json.loads(raw.decode("utf-8")) if raw else {}
@@ -174,6 +187,7 @@ def start(control_plane, org_id: str, user_id: str) -> Dict[str, str]:
     if real.lower() != _env("GITHUB_APP_SLUG").lower():
         logger.error("GITHUB_APP_SLUG is %r but this App's own slug is %r: using %r. Set GITHUB_APP_SLUG=%s",
                      _env("GITHUB_APP_SLUG"), real, real, real)
+    logger.info("GitHub App: connection started for org %s (App slug %s)", org_id, real)
     nonce, exp = secrets.token_urlsafe(18), int(time.time()) + PENDING_SECONDS
     _save(control_plane, _PENDING + f"{org_id}:{user_id}", {"nonce": nonce, "exp": exp}, by=user_id)
     state = f"{nonce}.{exp}.{_sign(org_id, user_id, nonce, exp)}"
