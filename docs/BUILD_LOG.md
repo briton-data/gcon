@@ -192,3 +192,9 @@ To get real cross-host HA: guard the lease update (compare-and-swap on holder an
 - **Placeholders to confirm:** access token 1 h, refresh token 30 d, consent request 10 min, 64 KB output cap, 50 jobs per list, 90 d grant key.
 - **Owner checklist:** (1) create the GitHub App with the settings in `docs/GITHUB_SOURCE.md` and put `GITHUB_APP_*` on Railway (the private key as a secret); (2) set `GCON_PUBLIC_URL` and `GCON_AGENT_CONSENT_URL` on Railway; (3) deploy gcon-web (its callback and consent pages); (4) in claude.ai add the connector with the address `<GCON_PUBLIC_URL>/mcp`. **Not verified:** real GitHub (written from its documentation), a real claude.ai connection, Railway.
 - **Tests:** `tests/api/test_github_app_api.py` (26), `tests/api/test_agent_access.py` (25); the traffic benchmark now calls the new routes. Existing suites were run directory by directory after the change and passed.
+
+## 2026-12-06: first live run of the GitHub App
+
+- **Found live:** `GITHUB_APP_SLUG` was first set to a whole address (GitHub 404), then to `gcon`, which is another developer's App (App names are shared by everyone on GitHub): installing it went to that developer's callback, so GCON never heard back.
+- **Changed:** `POST /github-app/start` now asks GitHub which App our credentials belong to (`GET /app`) and sends people to that App's own slug, logging an error that names the right `GITHUB_APP_SLUG` when the configured one differs; bad credentials stop it with a 502 before anyone is sent to GitHub. A slug that is not just a name is refused (earlier fix). GitHub tokens must be shaped like GitHub tokens. The Connect GitHub button works again after the Back button.
+- **Owner action:** uninstall the other developer's `gcon` App from your GitHub account (Settings, Applications, Installed GitHub Apps) and set `GITHUB_APP_SLUG` to your own App's slug (Developer settings, GitHub Apps, your App, Public link).
