@@ -29,6 +29,55 @@ Limit: a worker that lies inside its own signature can't be caught by this. It m
 - Don't mount the host's `/var/run/docker.sock` into the worker unless you accept that a compromised worker then controls the host. The compose file avoids that by giving the worker its own daemon.
 - Prefer a rootless Docker daemon, and block the cloud metadata address (`169.254.169.254`) on the host.
 
+## What the sandbox guarantees, and what it does not
+
+A job on a Docker worker runs in a container that has, by construction (`docker_executor.build_docker_run_command`, the same command for every job and for the start-up probe):
+
+- no Linux capabilities, and no way to gain privileges (`--cap-drop ALL`, `no-new-privileges`);
+- no network unless the operator chose one (`GCON_JOB_DOCKER_NETWORK`; `host` is refused);
+- at most 512 processes, and a memory cap (90% of the machine's RAM unless set);
+- one writable host directory, private to that run, mounted at `/gcon_io`; and the job's own code at `/work`. A mount that overlaps the worker's certificate or key directory is refused before any container starts;
+- a name of its own (`gcon-job-<job id>`) so it can be stopped or killed by name.
+
+It does **not** give you:
+
+- protection against a kernel-level container escape. This is a container, not a micro-VM;
+- a read-only root filesystem: a job can write anywhere inside its own container, which disappears when the job ends;
+- proof, to anyone but this coordinator, that a worker really ran Docker. The worker signs that it did (see above); a dishonest worker could sign it falsely;
+- anything about what the code does with its output. GCON records and hashes it; it does not judge it.
+
+**Not yet verified on a real daemon.** All of the above is checked by tests that replace Docker with a stand-in, and by the start-up probe on a real worker. The tests that run hostile jobs against a real Docker daemon exist (`tests/execution/test_docker_real_smoke.py`) but have not been run by anyone yet. Run them once on your first Docker machine and treat any failure as a finding.
+
+### First real Docker job: checklist
+
+On the first worker machine, before opening the fleet to customers:
+
+1. Run the smoke tests against that machine's Docker: `GCON_TEST_DOCKER=1 python -m pytest tests/execution/test_docker_real_smoke.py -v --no-cov`. Every test should pass. They run an ordinary job, then a job that tries the network, one that tries to `chown`, a fork bomb, a memory hog, a mount of the credential directory, and they check that output files come back, that a running job is killed by name, and that leftover containers are removed.
+2. Start the worker (`GCON_EXECUTION_BACKEND=docker`). The log must say `Sandbox verified:` with five checks. If it exits with `Sandbox verification FAILED`, the reasons are listed.
+3. Submit one small job through the API or `gcon run --code . -- python main.py`. Open its receipt: `worker_attestation.verified` is true, `execution_backend` is `docker`, and `image` and `image_id` are filled in.
+4. On a GPU machine, set `GCON_JOB_DOCKER_GPUS=all` and run one job that prints the GPU (`nvidia-smi`, or `torch.cuda.is_available()` in the image you chose). The NVIDIA container toolkit must be installed.
+5. Stop the worker while a job runs (kill the process, not a clean stop), start it again, and check the log reports the leftover container it removed.
+
+## Which image ran
+
+Each job that runs in a container carries, inside the worker's signed statement in its receipt (`worker_attestation`), two fields:
+
+- `image`: the reference the worker is configured with (`GCON_JOB_DOCKER_IMAGE`, for example `python:3.12-slim`);
+- `image_id`: the content id (`sha256:...`) of the image that reference pointed at on that machine when the job started. A tag can point at a different image next month; the id cannot. It is empty when Docker could not say.
+
+Both are the node's own signed statement, like `execution_backend`: they cannot be changed afterwards without breaking the signature, but a dishonest worker could sign an image it did not use. A job that did not run in a container has neither field, and receipts issued before this existed are unchanged and still verify. There is no new receipt format and no change to the wire protocol.
+
+To find jobs by image: the receipt detail (`GET /receipts/{id}`) shows both fields under `worker_attestation`, and for every such job the coordinator writes one event of type `job_image` (fields `job_id`, `node_id`, and a payload with `image` and `image_id`) and one log line, `[IMAGE] job=... node=... image=... id=<first 12 characters>`. Search the event log or the coordinator log for the image text or the id. Pinning the image by digest (`GCON_JOB_DOCKER_IMAGE=python@sha256:...`) is the way to make the reference itself exact.
+
+## Containers left over from a crash
+
+Job containers are started with `--rm`, so a normal run leaves none behind. Two things deal with the rest:
+
+- When a worker starts (after its sandbox check passes) it removes every `gcon-job-*` container on its Docker daemon, because it is running no job yet, and logs how many. Give each worker its own daemon (the compose file does); two workers sharing one daemon would remove each other's running jobs.
+- Before a job's container is started, a container left under the same name by an earlier attempt of that job is removed, so a retry on the same worker does not fail with a name conflict.
+
+At the end of a lease, `sanitize` still removes containers and files and checks the result.
+
 ## Operator reference (workers and coordinator)
 
 Everything below is for whoever runs workers or a coordinator. Clients and API users never need it: from the API's side, a job simply runs sandboxed.
