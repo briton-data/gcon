@@ -220,6 +220,14 @@ def main():
             raise SystemExit(2)
         capabilities["sandbox_verified"] = "1"
         logger.info("Sandbox verified: %s", ", ".join(sorted(verdict["checks"])))
+        # This worker has just started and runs no job, so a gcon-job-* container on its Docker daemon is left over from
+        # a crash or restart (--rm only cleans up after a normal exit). Remove them; a problem is logged, never fatal.
+        from gcon.execution import sanitize as _sweep
+        _removed, _problem = _sweep.remove_leftover_containers()
+        if _removed:
+            logger.warning("Removed %d leftover job container(s) from before this start: %s", len(_removed), ", ".join(_removed))
+        if _problem:
+            logger.warning("Could not clean up leftover job containers: %s", _problem)
     else:
         capabilities["sandbox_verified"] = "0"
     if not agent.sandboxed:
