@@ -65,9 +65,13 @@ class FakeGitHub:
         self.installation = {"id": INSTALLATION, "account": {"login": "acme"}, "repository_selection": "selected", "suspended_at": None}
         self.mint_status = 201
         self.code_ok = True
+        self.slug = "gcon-test"
+        self.app_ok = True
 
     def __call__(self, method, url, headers=None, json_body=None, form=None, timeout=15):
         self.calls.append((method, url, headers or {}, json_body, form))
+        if url.endswith("/app") and method == "GET":
+            return (200, {"id": 777, "slug": self.slug}) if self.app_ok else (401, {"message": "bad credentials"})
         if url.endswith("/login/oauth/access_token"):
             return (200, {"access_token": "ghu_USERTOKEN"}) if self.code_ok else (200, {"error": "bad_verification_code"})
         if url.endswith("/user"):
@@ -162,6 +166,22 @@ class TestConnecting:
         assert r.status_code in (502, 503)
         assert "github.com" not in r.text
         assert not bad.strip() or bad.strip() not in r.text
+
+    def test_a_configured_slug_that_is_someone_elses_app_is_corrected(self, env, gh, monkeypatch, caplog):
+        client, _ = env
+        h = signup(client, "Acme", "a@acme.test")
+        monkeypatch.setenv("GITHUB_APP_SLUG", "someone-elses-app")
+        url = client.post("/github-app/start", headers=h).json()["install_url"]
+        assert url.startswith("https://github.com/apps/gcon-test/installations/new?")
+        assert "someone-elses-app" not in url
+        assert "GITHUB_APP_SLUG" in caplog.text
+
+    def test_credentials_github_rejects_stop_the_connection_before_anyone_is_sent_to_github(self, env, gh):
+        client, _ = env
+        h = signup(client, "Acme", "a@acme.test")
+        gh.app_ok = False
+        r = client.post("/github-app/start", headers=h)
+        assert r.status_code == 502 and "install" not in r.text
 
     def test_connect(self, env, gh):
         client, coordinator = env
