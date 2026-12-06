@@ -252,11 +252,17 @@ def serve(args):
     os.environ.setdefault("GCON_BILLING_AUTO_INVOICE", "0")       # the monthly invoicing thread is not part of what is being measured
     os.environ.setdefault("GCON_OWNER_PASSWORD", "bench-owner-pw-1")   # the staff login the dashboard bots use
     os.environ.setdefault("GCON_STRIPE_WEBHOOK_SECRET", "whsec_benchmark_only")   # so the Stripe webhook answers 400 to a forged call, not 503
-    # Placeholder GitHub App values so the /github-app routes answer as on a configured deployment (400/404 for a bad
-    # request, not 503). Nothing is ever sent to GitHub: starting only builds an address, and completing without a start is refused first.
+    # A GitHub App of its own so the /github-app routes answer as on a configured deployment. Nothing is ever sent to GitHub:
+    # the App module's single network function is replaced by one that answers "which App am I" and nothing else.
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from gcon.transport import github_app as _github_app
+    _pem = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
     for _name, _value in (("GITHUB_APP_ID", "1"), ("GITHUB_APP_SLUG", "gcon-benchmark"), ("GITHUB_APP_CLIENT_ID", "benchmark"),
-                          ("GITHUB_APP_CLIENT_SECRET", "benchmark"), ("GITHUB_APP_PRIVATE_KEY", "benchmark")):
-        os.environ.setdefault(_name, _value)
+                          ("GITHUB_APP_CLIENT_SECRET", "benchmark"), ("GITHUB_APP_PRIVATE_KEY", _pem.replace("\n", "\\n"))):
+        os.environ[_name] = _value
+    _github_app._request = lambda method, url, *a, **k: (200, {"id": 1, "slug": "gcon-benchmark"}) if url.endswith("/app") else (404, {})
 
     from gcon.cluster.coordinator import GCONCoordinator
     from gcon.dashboard.presentation import PresentationLayer
