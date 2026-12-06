@@ -255,3 +255,64 @@ def test_rewriting_the_attested_backend_breaks_the_receipt(coordinator_over_grpc
     relabelled["worker_attestation"]["payload"]["execution_backend"] = "docker"
     valid, message = ExecutionVerifier.validate_worker_attestation(relabelled)
     assert valid is False and "invalid" in message.lower()
+
+
+# ------------------------------------------------ the image the job ran in is attested
+_STAND_IN_IMAGE_ID = "sha256:" + "cd34" * 16
+
+
+def _install_stand_in_docker_with_image(bin_dir):
+    """Like _install_stand_in_docker, and `docker image inspect` answers with a fixed image id."""
+    bin_dir.mkdir()
+    script = bin_dir / "docker"
+    script.write_text(
+        "#!/usr/bin/env python3\n"
+        "import subprocess, sys\n"
+        "if sys.argv[1:3] == ['image', 'inspect']:\n"
+        f"    print({_STAND_IN_IMAGE_ID!r}); sys.exit(0)\n"
+        "if len(sys.argv) > 1 and sys.argv[1] == 'run':\n"
+        "    sys.exit(subprocess.run(sys.argv[-3:]).returncode)\n"
+        "sys.exit(0)\n"
+    )
+    script.chmod(0o755)
+
+
+def test_receipt_attests_the_image_a_docker_job_ran_in(coordinator_over_grpc, tmp_path, monkeypatch):
+    coordinator, transport, address, cert_dir = coordinator_over_grpc
+    _install_stand_in_docker_with_image(tmp_path / "bin")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
+    monkeypatch.setenv("GCON_EXECUTION_BACKEND", "docker")
+    monkeypatch.setenv("GCON_JOB_DOCKER_IMAGE", "registry.example/gcon-job:1")
+    receipt = _run_one_job(coordinator, transport, address, cert_dir, tmp_path, "node-img-1", "job-img-1")
+
+    attestation = receipt["worker_attestation"]
+    assert attestation["payload"]["image"] == "registry.example/gcon-job:1"
+    assert attestation["payload"]["image_id"] == _STAND_IN_IMAGE_ID
+    assert verify_attestation(
+        attestation["public_key_pem"], attestation["payload"], attestation["signature"]
+    ) is True
+    detail = coordinator.get_receipt_detail(receipt["receipt_id"])
+    assert detail["worker_attestation"]["verified"] is True
+    assert detail["worker_attestation"]["image"] == "registry.example/gcon-job:1"
+    assert detail["worker_attestation"]["image_id"] == _STAND_IN_IMAGE_ID
+
+    # one small event per job (and one log line): found by event type, job id, node id or image
+    events = [e for e in coordinator.telemetry.recent(limit=500) if e.get("event_type") == "job_image"]
+    assert [e["job_id"] for e in events] == ["job-img-1"]
+    assert events[0]["node_id"] == "node-img-1"
+    assert events[0]["payload"] == {"image": "registry.example/gcon-job:1", "image_id": _STAND_IN_IMAGE_ID}
+
+    # changing the image after the node signed it breaks the signature
+    forged = dict(attestation["payload"], image="evil:latest")
+    assert verify_attestation(attestation["public_key_pem"], forged, attestation["signature"]) is False
+
+
+def test_a_subprocess_job_says_nothing_about_an_image(coordinator_over_grpc, tmp_path, monkeypatch):
+    coordinator, transport, address, cert_dir = coordinator_over_grpc
+    monkeypatch.delenv("GCON_EXECUTION_BACKEND", raising=False)
+    receipt = _run_one_job(coordinator, transport, address, cert_dir, tmp_path, "node-img-2", "job-img-2")
+    payload = receipt["worker_attestation"]["payload"]
+    assert "image" not in payload and "image_id" not in payload
+    detail = coordinator.get_receipt_detail(receipt["receipt_id"])
+    assert detail["worker_attestation"]["image"] is None and detail["worker_attestation"]["image_id"] is None
+    assert not [e for e in coordinator.telemetry.recent(limit=500) if e.get("event_type") == "job_image"]
