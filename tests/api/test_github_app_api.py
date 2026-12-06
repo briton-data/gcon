@@ -358,6 +358,31 @@ class TestJobsUseTheApp:
         assert fetches[-1]["token"] is None
 
 
+class TestVisibility:
+    def test_an_unreachable_github_is_logged_with_where_and_why_but_no_secrets(self, env, monkeypatch, caplog):
+        import urllib.error
+        def refuse(request, timeout=None):
+            raise urllib.error.URLError("timed out")
+        monkeypatch.setattr(github_app.urllib.request, "urlopen", refuse)
+        with pytest.raises(github_app.GitHubAppError) as e:
+            github_app._request("GET", "https://api.github.com/app?x=secretquery", headers={"Authorization": "Bearer SECRETJWT"})
+        assert e.value.code == "unreachable"
+        assert "api.github.com/app" in caplog.text and "URLError" in caplog.text
+        assert "SECRETJWT" not in caplog.text and "secretquery" not in caplog.text
+
+    def test_the_steps_of_a_connection_are_logged(self, env, gh, caplog):
+        import logging
+        caplog.set_level(logging.INFO)
+        client, _ = env
+        h = signup(client, "Acme", "a@acme.test")
+        connect(client, h)
+        assert "connection started" in caplog.text
+        assert "GitHub App: start succeeded" in caplog.text and "GitHub App: complete succeeded" in caplog.text
+        client.post("/github-app/complete", json={"code": "abc", "installation_id": INSTALLATION}, headers=h)
+        assert "was refused (start_required)" in caplog.text
+        assert "ghu_USERTOKEN" not in caplog.text and "client-secret" not in caplog.text
+
+
 class TestJwt:
     def test_it_is_a_valid_rs256_token_for_the_app(self, env, private_key):
         import time
@@ -369,6 +394,24 @@ class TestJwt:
         assert c["iss"] == "777" and c["exp"] - c["iat"] == 600 and c["exp"] > 1_000_000
         private_key.public_key().verify(
             base64.urlsafe_b64decode(pad(signature)), f"{header}.{claims}".encode(), padding.PKCS1v15(), hashes.SHA256())
+
+    def test_the_key_works_with_its_line_breaks_lost_or_escaped(self, env, private_key, monkeypatch):
+        pem = private_key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+        for form in (pem, pem.replace("\n", " ").strip(), pem.replace("\n", "\\n"), "  " + pem.replace("\n", "\r\n") + "  "):
+            monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY", form)
+            token = github_app.app_jwt(now=1_000_000)
+            header, claims, signature = token.split(".")
+            pad = lambda x: x + "=" * (-len(x) % 4)
+            private_key.public_key().verify(base64.urlsafe_b64decode(pad(signature)), f"{header}.{claims}".encode(),
+                                            padding.PKCS1v15(), hashes.SHA256())
+
+    def test_pasting_the_fingerprint_instead_of_the_key_is_explained_in_the_log(self, env, monkeypatch, caplog):
+        monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY", "SHA256:8ACMsJwCIxgQLMJUSqhF610GH01ZFRLsBuSXKF1JBjc=")
+        with pytest.raises(github_app.GitHubAppError) as e:
+            github_app.app_jwt()
+        assert e.value.status == 502
+        assert "fingerprint" in caplog.text and "8ACMsJw" not in caplog.text and "8ACMsJw" not in e.value.message
 
     def test_a_broken_key_is_a_clean_error(self, env, monkeypatch):
         monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY", "not a key")
