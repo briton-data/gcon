@@ -501,3 +501,38 @@ def kill_container(job_id: str) -> bool:
     except (subprocess.TimeoutExpired, OSError) as e:
         logger.error(f"docker kill failed for container {name}: {e}")
         return False
+
+
+_IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def image_identity(image: str, timeout_seconds: int = 20) -> Dict[str, Optional[str]]:
+    """Which image a job is about to run in: the reference this worker is configured with, and the content id of the
+    image that reference points at on THIS machine right now ("sha256:<64 hex>", from `docker image inspect`). A tag such
+    as python:3.12-slim can point at a different image next month; the id says exactly which one ran. image_id is None
+    when Docker cannot say (the image is not here, no daemon). Never raises: a job is never refused over this."""
+    image_id: Optional[str] = None
+    try:
+        out = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", image],
+            capture_output=True, text=True, timeout=timeout_seconds, check=False,
+        )
+        value = (out.stdout or "").strip()
+        if out.returncode == 0 and _IMAGE_ID.fullmatch(value):
+            image_id = value
+    except Exception as e:  # best effort: a job is never refused over this
+        logger.warning("could not read the id of image %r: %s", image, e)
+    return {"image": image, "image_id": image_id}
+
+
+def remove_stale_container(job_id: str, timeout_seconds: int = 30) -> bool:
+    """Remove a container left under THIS job's name by an earlier attempt (a run whose worker restarted, or a dispatch
+    that was superseded). Container names are fixed per job, so `docker run --name` would otherwise fail with a name
+    conflict. A no-op when there is none. Returns True if the command ran; never raises."""
+    name = container_name_for_job(job_id)
+    try:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=timeout_seconds, check=False)
+        return True
+    except Exception as e:  # best effort: a job is never refused over this
+        logger.error("docker rm failed for container %s: %s", name, e)
+        return False

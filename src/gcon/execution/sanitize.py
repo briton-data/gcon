@@ -103,3 +103,23 @@ def sanitize_host(docker_image: Optional[str] = None, running_jobs: int = 0) -> 
         logger.error("Host clean-up incomplete: %s", "; ".join(problems))
         return False, "; ".join(problems)
     return True, "removed leftover job containers and files; verified"
+
+
+def remove_leftover_containers() -> Tuple[List[str], Optional[str]]:
+    """Force-remove every job container on this host and return (names removed, problem or None). For a worker that has
+    just started: it is running no job, so any `gcon-job-*` container is left over from a crash or a restart (``--rm``
+    only cleans up after a normal exit). Containers only; files are left to sanitize_host. Never raises."""
+    try:
+        names = list_job_containers()
+    except RuntimeError as exc:
+        return [], str(exc)
+    removed: List[str] = []
+    for name in names:
+        try:
+            if _docker(["rm", "-f", name], timeout=60).returncode == 0:
+                removed.append(name)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if len(removed) < len(names):
+        return removed, f"{len(names) - len(removed)} job container(s) could not be removed"
+    return removed, None

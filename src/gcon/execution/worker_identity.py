@@ -76,6 +76,8 @@ def build_attestation_payload(
     *, job_id: str, attempt_id: str, node_id: str, job_spec_hash: str,
     output_hash: str, status: str, timestamp: str,
     execution_backend: Optional[str] = None,
+    image: Optional[str] = None,
+    image_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     The exact fields a worker attestation commits to.
@@ -98,6 +100,13 @@ def build_attestation_payload(
     this field existed is byte-for-byte what it always was, and every
     receipt already issued keeps verifying: verification checks the
     payload stored with the receipt, exactly as signed.
+
+    `image` and `image_id` (docker backend only) say which container image the
+    job ran in: the reference the worker is configured with, and the content id
+    ("sha256:...") of the image that reference pointed at on that machine when
+    the job started. Same rules as `execution_backend`: the node's own signed
+    statement, and left out entirely when not given, so older payloads are
+    unchanged and old receipts keep verifying.
     """
     payload = {
         "job_id": job_id,
@@ -110,6 +119,10 @@ def build_attestation_payload(
     }
     if execution_backend is not None:
         payload["execution_backend"] = execution_backend
+    if image is not None:
+        payload["image"] = image
+    if image_id is not None:
+        payload["image_id"] = image_id
     return payload
 
 

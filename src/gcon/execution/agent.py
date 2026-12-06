@@ -122,6 +122,9 @@ class GCONAgent:
             )
             self.execution_backend = "subprocess"
         self.docker_image = os.environ.get("GCON_JOB_DOCKER_IMAGE", "python:3.12-slim")
+        # Which image the most recent docker job started in: {"job_id", "image", "image_id"}. A worker runs one job at a
+        # time; the daemon reads it (matching on job_id) to put the image into the job's signed statement.
+        self.last_image = None
         # e.g. "2g". Unset: 90% of this machine's RAM, so a runaway job cannot take the worker down ("none" turns the cap off).
         self.docker_memory_limit = docker_executor.resolve_memory_limit(os.environ.get("GCON_JOB_DOCKER_MEMORY_LIMIT"))
         self.docker_cpu_limit = os.environ.get("GCON_JOB_DOCKER_CPU_LIMIT")  # e.g. "1.5"
@@ -583,6 +586,9 @@ class GCONAgent:
                         "(e.g. 'python -c \"...\"'), or run this specific "
                         "job with the subprocess backend."
                     )
+                # A container left under this job's name by an earlier attempt would make `docker run --name` fail.
+                docker_executor.remove_stale_container(job_id)
+                self.last_image = {"job_id": job_id, **docker_executor.image_identity(self.docker_image)}
                 command = docker_executor.build_docker_run_command(
                     job_id=job_id,
                     job_script=job_script,

@@ -683,6 +683,10 @@ class AgentDaemon:
         # attestation of its own stdout, matching (but computed
         # independently of) what the coordinator separately hashes from
         # the same bytes once this result arrives.
+        # Which image the job ran in (docker backend): only taken if it was recorded for THIS job.
+        ran_in = getattr(self.agent, "last_image", None) or {}
+        if ran_in.get("job_id") != job_assign.job_id:
+            ran_in = {}
         attestation_payload = build_attestation_payload(
             job_id=job_assign.job_id,
             attempt_id=job_assign.attempt_id,
@@ -695,6 +699,8 @@ class AgentDaemon:
             # subprocess) -- signed along with the rest, so a receipt says
             # so in the node's own words. See build_attestation_payload.
             execution_backend=getattr(self.agent, "execution_backend", None),
+            image=(ran_in.get("image") or None) and str(ran_in["image"])[:200],
+            image_id=ran_in.get("image_id") or None,
         )
         attestation_signature = sign_attestation(self._ed25519_private_key, attestation_payload)
 

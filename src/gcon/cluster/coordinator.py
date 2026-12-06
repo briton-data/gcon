@@ -1711,6 +1711,15 @@ class GCONCoordinator:
         except (TypeError, ValueError) as e:
             _log_line(f"[WARN] Malformed worker_attestation_payload_json for '{node_id}': {e!r}")
             return None
+        if isinstance(payload, dict) and payload.get("image"):
+            # One short line per job that ran in a container, searchable in the event log by event_type
+            # "job_image", job_id, node_id or the image text.
+            image_id = str(payload.get("image_id") or "")
+            self.telemetry.info(
+                f"[IMAGE] job={payload.get('job_id')} node={node_id} image={payload['image']} id={image_id[7:19] or '-'}",
+                event_type="job_image", job_id=payload.get("job_id"), node_id=node_id,
+                payload={"image": payload["image"], "image_id": image_id or None},
+            )
         return {"payload": payload, "signature": signature, "public_key_pem": public_key_pem}
 
     def receive_receipt(self, job_id, receipt):
@@ -5329,6 +5338,11 @@ class GCONCoordinator:
                     # field). Part of what the node signed, so it counts
                     # only when `verified` above is True.
                     "execution_backend": (receipt.get("worker_attestation") or {}).get("payload", {}).get("execution_backend"),
+                    # Which container image the node says the job ran in (reference, and the content id that
+                    # reference pointed at on that machine). Signed by the node; None for a job that did not
+                    # run in a container or from a worker that predates the field.
+                    "image": (receipt.get("worker_attestation") or {}).get("payload", {}).get("image"),
+                    "image_id": (receipt.get("worker_attestation") or {}).get("payload", {}).get("image_id"),
                     "signature": (receipt.get("worker_attestation") or {}).get("signature"),
                     "public_key_pem": (receipt.get("worker_attestation") or {}).get("public_key_pem"),
                 }
