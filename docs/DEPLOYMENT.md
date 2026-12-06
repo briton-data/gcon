@@ -618,7 +618,7 @@ and `docs/AGENT_ACCESS.md` (AI assistants such as Claude).
 | Variable | What it is |
 |---|---|
 | `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` | From the GitHub App's settings page. The slug is **only the name** from the App's link `github.com/apps/<slug>` (for example `gcon`), never the whole address and never ending in `.git`. GCON also asks GitHub which App the credentials belong to and sends people to that App; if the slug you set is someone else's App (App names are shared by everyone on GitHub), it logs an error naming the right slug and uses the right one. |
-| `GITHUB_APP_PRIVATE_KEY` | The App's downloaded PEM. A one-line value with `\n` for the line breaks works. Treat it as a secret. |
+| `GITHUB_APP_PRIVATE_KEY` | The whole contents of the `.pem` file GitHub downloads when you press Generate a private key (from `-----BEGIN` to `-----END`). **Not** the `SHA256:` value GitHub lists beside the key: that is only its fingerprint. A one-line value with `\n` for the line breaks works. Treat it as a secret. |
 | `GCON_PUBLIC_URL` | The address the coordinator is reached at, e.g. `https://gcon.up.railway.app` (on Railway, `RAILWAY_PUBLIC_DOMAIN` is used if this is unset). Turns on the MCP server together with the next one. |
 | `GCON_AGENT_CONSENT_URL` | The website page that asks a person to approve an assistant, e.g. `https://your-site/connect-agent`. |
 | `GCON_MCP_REDIRECT_URIS` | Optional. Extra allowed OAuth return addresses, comma separated (`/*` at the end allows one more path part). claude.ai, claude.com, ChatGPT and loopback addresses are always allowed. |
