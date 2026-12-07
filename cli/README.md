@@ -20,7 +20,7 @@ it only calls endpoints the web app already uses (`POST /jobs`, `GET /jobs/{id}`
 ## Your code, packages and output files
 
 A job is a command run inside your code. `--code DIR` zips the folder (left out: `.git`, `__pycache__`, `*.pyc`, `.venv`,
-`venv`), uploads it with `POST /code-bundles` and submits the job with the hash. The same folder always gives the same zip.
+`venv`, whatever `.gitignore` ignores when the folder is in a git repository, and whatever the folder's `.gconignore` lists), uploads it with `POST /code-bundles` and submits the job with the hash. The same folder always gives the same zip.
 The command runs in `/work` on the worker, which has no network. Symbolic links are refused, and a `.gcon` folder is
 reserved. The server limits the size (placeholders: 50 MB zipped, 200 MB unpacked, 10 000 files).
 
@@ -30,6 +30,15 @@ puts the wheels in the upload and has the worker install them offline before you
 
 Files your job writes to `/gcon_io/outputs` (also in `$GCON_OUTPUT_DIR`) come back with the receipt. `--out DIR`
 downloads them to `DIR/<job id>/`; each file is checked against the sha256 in the signed receipt and is not saved if it differs.
+
+### What is left out: `.gitignore` and `.gconignore`
+
+Inside a git repository the list of files comes from git itself (tracked files plus new ones that `.gitignore` does not ignore), so
+`.env`, build output and the like stay on your machine. Outside one, `.gitignore` is not read. A `.gconignore` in the folder adds more, in
+both cases: one pattern per line, `#` comments, `name` (a file or folder of that name at any depth), `dir/` (a folder), `/path` or `a/b`
+(from the top of the folder), `*` and `?`. A line starting with `!` is refused, not guessed. Without either, only the built-in list
+applies, so put secrets in one of them. Files already committed are bundled even if a later `.gitignore` line names them (that is how git
+treats them). If everything is ignored the command stops with "has no files to upload".
 
 ## Your code from GitHub
 
