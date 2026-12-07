@@ -1722,6 +1722,35 @@ class GCONCoordinator:
             )
         return {"payload": payload, "signature": signature, "public_key_pem": public_key_pem}
 
+    def _persist_receipt(self, job_id, receipt, attempt_id, node_id, trace_id=None):
+        """Save a signed receipt to the database. Tries three times (a locked or briefly unreachable database is the
+        usual cause; the save is idempotent, keyed on the receipt's hash), and if it still fails says so as an
+        event of type "receipt_persist_failed": until it is saved, the receipt exists only in memory and is lost on
+        a restart. Never raises, and never changes the job's outcome. Returns True when saved."""
+        last_error = None
+        for pause in (0, 0.2, 0.6):
+            if pause:
+                time.sleep(pause)
+            try:
+                self.control_plane.receipts.upload(
+                    job_id=job_id,
+                    payload=receipt,
+                    receipt_hash=self.verifier.hash_data(receipt),
+                    attempt_id=attempt_id,
+                    node_id=node_id,
+                    signature=receipt["proof"]["signature"],
+                )
+                return True
+            except Exception as e:
+                last_error = e
+        self.telemetry.error(
+            f"[ERROR] Receipt for job '{job_id}' on '{node_id}' could not be saved after 3 tries and is lost if the "
+            f"coordinator restarts: {last_error!r}",
+            event_type="receipt_persist_failed", trace_id=trace_id, job_id=job_id, node_id=node_id,
+            payload={"error": repr(last_error)},
+        )
+        return False
+
     def receive_receipt(self, job_id, receipt):
         """
         Store a receipt for a completed job.
@@ -2621,20 +2650,7 @@ class GCONCoordinator:
                 # verify_all_receipts()/validate_proof() actually
                 # check -- is the one being saved here.
                 if self.control_plane is not None:
-                    try:
-                        self.control_plane.receipts.upload(
-                            job_id=job_id,
-                            payload=receipt,
-                            receipt_hash=self.verifier.hash_data(receipt),
-                            attempt_id=attempt_id,
-                            node_id=node.node_id,
-                            signature=receipt["proof"]["signature"],
-                        )
-                    except Exception as persist_error:
-                        _log_line(
-                            f"[WARN] Failed to persist receipt for "
-                            f"'{job_id}': {persist_error!r}"
-                        )
+                    self._persist_receipt(job_id, receipt, attempt_id, node.node_id, job.get("trace_id"))
 
                 self.event_bus.publish(Event(
                     timestamp=datetime.now(UTC),
@@ -2684,7 +2700,8 @@ class GCONCoordinator:
             except Exception as e:
                 self.telemetry.warning(
                     f"[WARN] Receipt generation failed for '{job_id}': {e}",
-                    trace_id=job.get("trace_id"), job_id=job_id,
+                    event_type="receipt_generation_failed", trace_id=job.get("trace_id"), job_id=job_id,
+                    node_id=node.node_id, payload={"error": repr(e)},
                 )
 
             if not is_stale:
@@ -2958,6 +2975,10 @@ class GCONCoordinator:
                         "outcome": "agreed" if comparison["agree"] else "disputed",
                         "agreement": comparison["agree"],
                         "replicas": len(witnesses),
+                        # How many were asked for, and whether fewer completed than that: "agreed" by 2 of 3
+                        # replicas is a weaker statement than 3 of 3, and the record should say so itself.
+                        "requested": verify_cfg.get("replicas", 2),
+                        "incomplete": len(witnesses) < verify_cfg.get("replicas", 2),
                         "witnesses": witnesses,
                         "compared_fields": comparison["compared_fields"],
                         "mismatches": comparison["mismatches"],
@@ -3061,21 +3082,7 @@ class GCONCoordinator:
                 # exactly what list_for_job() and the UNIQUE(receipt_hash)
                 # idempotency guarantee were already built to support).
                 if self.control_plane is not None:
-                    try:
-                        self.control_plane.receipts.upload(
-                            job_id=job_id,
-                            payload=receipt,
-                            receipt_hash=self.verifier.hash_data(receipt),
-                            attempt_id=node_attempt_id,
-                            node_id=node.node_id,
-                            signature=receipt["proof"]["signature"],
-                        )
-                    except Exception as persist_error:
-                        self.telemetry.warning(
-                            f"[WARN] Failed to persist replica receipt for "
-                            f"'{job_id}' node '{node.node_id}': {persist_error!r}",
-                            trace_id=job.get("trace_id"), job_id=job_id, node_id=node.node_id,
-                        )
+                    self._persist_receipt(job_id, receipt, node_attempt_id, node.node_id, job.get("trace_id"))
 
                 self.event_bus.publish(Event(
                     timestamp=datetime.now(UTC),
