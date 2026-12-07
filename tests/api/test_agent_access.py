@@ -233,12 +233,42 @@ class TestConsent:
 
 
 class TestTools:
-    def test_exactly_the_five_tools(self, stack):
+    def test_exactly_these_tools(self, stack):
         client, _, _ = stack
         h = signup(client, "Acme", "a@acme.test")
         token = connect(client, h)[0]["access_token"]
         names = {t["name"] for t in rpc(client, token, "tools/list").json()["result"]["tools"]}
-        assert names == {"submit_job", "job_status", "list_jobs", "read_job_output", "cancel_job"}
+        assert names == {"submit_job", "job_status", "wait_for_job", "list_jobs", "read_job_output", "cancel_job",
+                         "get_receipt", "get_capacity"}
+
+    def test_reads_are_marked_read_only_and_starting_or_stopping_work_is_not(self, stack):
+        client, _, _ = stack
+        h = signup(client, "Acme", "a@acme.test")
+        token = connect(client, h)[0]["access_token"]
+        tools = {t["name"]: t.get("annotations") or {} for t in rpc(client, token, "tools/list").json()["result"]["tools"]}
+        for name in ("job_status", "wait_for_job", "list_jobs", "read_job_output", "get_receipt", "get_capacity"):
+            assert tools[name].get("readOnlyHint") is True, name
+        assert tools["submit_job"].get("readOnlyHint") is False
+        assert tools["cancel_job"].get("readOnlyHint") is False and tools["cancel_job"].get("destructiveHint") is True
+
+    def test_get_capacity_and_wait_for_job_work_through_the_real_server(self, stack):
+        client, _, _ = stack
+        h = signup(client, "Acme", "a@acme.test")
+        token = connect(client, h)[0]["access_token"]
+        capacity = call(client, token, "get_capacity")
+        assert capacity["workers"] == [] and capacity["summary"]["idle_and_usable"] == 0
+        assert "plan" in capacity
+        job = call(client, token, "submit_job", command="python train.py", github="acme/tools@main")
+        waited = call(client, token, "wait_for_job", job_id=job["job_id"], max_seconds=1)
+        assert waited["job_id"] == job["job_id"] and waited["done"] is False        # the scheduler is paused here
+        assert "error" in call(client, token, "get_receipt", receipt_id="no-such-receipt")
+
+    def test_verify_replicas_must_be_a_number_of_two_or_more(self, stack):
+        client, _, _ = stack
+        h = signup(client, "Acme", "a@acme.test")
+        token = connect(client, h)[0]["access_token"]
+        out = call(client, token, "submit_job", command="python train.py", github="acme/tools@main", verify_replicas=1)
+        assert "error" in out and "2 or more" in out["error"]
 
     def test_submit_status_list_cancel_as_the_user(self, stack):
         client, _, _ = stack
@@ -423,3 +453,29 @@ class TestOutputCap:
         from gcon.agent_access import tools as t
         view = t._job_view({"job_id": "j", "status": "completed", "output": "x" * 200_000, "org_id": "o"}, t.max_output_bytes(), True)
         assert len(view["output"]) == 65536 and view["output_truncated"] is True and "org_id" not in view
+
+
+class TestIssuerInTheRedirect:
+    """RFC 9207: the redirect back to the assistant names the issuer, written exactly as the metadata writes it. Gemini
+    CLI rejects a response without it; a client that does not know the parameter ignores it."""
+
+    def _redirect(self, client, user_headers, approve):
+        client_id = register(client).json()["client_id"]
+        verifier, challenge = pkce()
+        r = client.get("/authorize", params={
+            "client_id": client_id, "redirect_uri": REDIRECT, "response_type": "code", "code_challenge": challenge,
+            "code_challenge_method": "S256", "state": "st-1", "scope": "gcon.jobs", "resource": "https://gcon.test/mcp",
+        })
+        request_id = parse_qs(urlsplit(r.headers["location"]).query)["request"][0]
+        answer = client.post(f"/api/v1/agent/consent/{request_id}", json={"approve": approve}, headers=user_headers)
+        assert answer.status_code == 200, answer.text
+        return parse_qs(urlsplit(answer.json()["redirect_url"]).query)
+
+    def test_an_approval_and_a_refusal_both_carry_the_metadata_issuer(self, stack):
+        client, _, _ = stack
+        h = signup(client, "Acme", "a@acme.test")
+        issuer = client.get("/.well-known/oauth-authorization-server").json()["issuer"]
+        approved = self._redirect(client, h, True)
+        refused = self._redirect(client, h, False)
+        assert approved["iss"] == [issuer] and refused["iss"] == [issuer]
+        assert "code" in approved and refused["error"] == ["access_denied"]

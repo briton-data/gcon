@@ -137,3 +137,76 @@ class WheelsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IgnoreTests(unittest.TestCase):
+    """.gconignore everywhere; .gitignore too inside a git repository (read through git itself)."""
+
+    def test_gconignore_names_folders_and_wildcards(self):
+        root = tree({"a.py": b"1", ".gconignore": b"# secrets\n.env\ndata/\n*.log\n/notes.txt\n",
+                     ".env": b"SECRET=1", "sub/.env": b"SECRET=2", "data/big.bin": b"x", "sub/data/x.bin": b"x",
+                     "run.log": b"x", "sub/run.log": b"x", "notes.txt": b"x", "sub/notes.txt": b"keep"})
+        self.assertEqual(names(bundle.build(root)[0]), [".gconignore", "a.py", "sub/notes.txt"])
+
+    def test_a_folder_rule_does_not_hide_a_file_of_that_name(self):
+        root = tree({".gconignore": b"data/\n", "data": b"i am a file", "a.py": b"1"})
+        self.assertEqual(names(bundle.build(root)[0]), [".gconignore", "a.py", "data"])
+
+    def test_a_pattern_called_x_does_not_hide_other_folders(self):
+        root = tree({".gconignore": b"x\n", "pkg/a.py": b"1", "x": b"1", "pkg/x": b"1"})
+        self.assertEqual(names(bundle.build(root)[0]), [".gconignore", "pkg/a.py"])
+
+    def test_an_ignored_folder_is_not_even_looked_into(self):
+        if not hasattr(os, "symlink"):
+            self.skipTest("no symlinks here")
+        root = tree({".gconignore": b"node_modules/\n", "a.py": b"1", "node_modules/p/x.js": b"1"})
+        os.symlink("/etc", os.path.join(root, "node_modules", "link"))
+        self.assertEqual(names(bundle.build(root)[0]), [".gconignore", "a.py"])
+
+    def test_un_ignore_lines_are_refused_not_guessed(self):
+        root = tree({".gconignore": b"*.log\n!keep.log\n", "a.py": b"1"})
+        with self.assertRaises(bundle.BundleError) as cm:
+            bundle.build(root)
+        self.assertIn("line 2", str(cm.exception))
+
+    def test_no_ignore_file_means_nothing_extra_is_skipped(self):
+        root = tree({".env": b"x", "a.py": b"1"})
+        self.assertEqual(names(bundle.build(root)[0]), [".env", "a.py"])      # outside git, with no .gconignore
+
+
+@unittest.skipIf(__import__("shutil").which("git") is None, "git is not installed")
+class GitignoreTests(unittest.TestCase):
+    def repo(self, files, commit=()):
+        import subprocess
+        root = tree(files)
+        run = lambda *a: subprocess.run(["git", "-C", root] + list(a), check=True, capture_output=True)
+        run("init", "-q")
+        run("config", "user.email", "t@t")
+        run("config", "user.name", "t")
+        if commit:
+            run("add", *commit)
+            run("commit", "-q", "-m", "x")
+        return root
+
+    def test_files_that_gitignore_ignores_are_left_out_and_new_files_are_kept(self):
+        root = self.repo({".gitignore": b".env\nbuild/\n", "a.py": b"1", ".env": b"SECRET", "build/o.bin": b"x",
+                          "new.py": b"2"}, commit=(".gitignore", "a.py"))
+        self.assertEqual(names(bundle.build(root)[0]), [".gitignore", "a.py", "new.py"])
+
+    def test_a_deleted_tracked_file_is_not_a_problem(self):
+        root = self.repo({"a.py": b"1", "gone.py": b"2"}, commit=("a.py", "gone.py"))
+        os.remove(os.path.join(root, "gone.py"))
+        self.assertEqual(names(bundle.build(root)[0]), ["a.py"])
+
+    def test_gconignore_applies_on_top_of_git(self):
+        root = self.repo({".gitignore": b".env\n", ".gconignore": b"*.csv\n", "a.py": b"1", "d.csv": b"x", ".env": b"s"},
+                         commit=(".gitignore",))
+        self.assertEqual(names(bundle.build(root)[0]), [".gconignore", ".gitignore", "a.py"])
+
+    def test_a_subfolder_of_a_repository_is_bundled_on_its_own(self):
+        root = self.repo({".gitignore": b"*.tmp\n", "top.py": b"1", "app/m.py": b"2", "app/x.tmp": b"x"})
+        self.assertEqual(names(bundle.build(os.path.join(root, "app"))[0]), ["m.py"])
+
+    def test_the_same_folder_still_gives_the_same_bytes(self):
+        root = self.repo({".gitignore": b".env\n", "a.py": b"1", ".env": b"s"}, commit=(".gitignore", "a.py"))
+        self.assertEqual(bundle.build(root)[0], bundle.build(root)[0])
