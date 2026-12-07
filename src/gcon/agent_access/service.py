@@ -69,6 +69,13 @@ def public_url() -> Optional[str]:
     return f"https://{domain}" if domain else None
 
 
+def issuer() -> Optional[str]:
+    """This authorization server's issuer, written exactly as /.well-known/oauth-authorization-server gives it (the
+    public address, no trailing slash). Returned in the redirect as `iss` (RFC 9207): a client that learned the issuer
+    from the metadata, as Gemini CLI does, refuses a response without it. A test pins it to the metadata's own value."""
+    return public_url()
+
+
 def consent_url() -> Optional[str]:
     """The website page that asks the person to approve (GCON_AGENT_CONSENT_URL)."""
     return (os.environ.get("GCON_AGENT_CONSENT_URL") or "").strip() or None
@@ -148,7 +155,7 @@ class AgentAccess:
         redirect, state = params["redirect_uri"], params.get("state")
         if not approve:
             self.repo.audit("consent_denied", org_id, user_id, client_id=req["client_id"])
-            return construct_redirect_uri(redirect, error="access_denied", state=state)
+            return construct_redirect_uri(redirect, error="access_denied", state=state, iss=issuer())
         name = (client.get("client_name") or "AI assistant")[:60]
         try:
             key = self.management.create_api_key(f"Agent: {name}", user_id, scopes=list(BACKING_SCOPES), expires_in_days=GRANT_KEY_DAYS)
@@ -159,7 +166,7 @@ class AgentAccess:
         code = "gcc_" + secrets.token_urlsafe(32)
         self.repo.put_secret(code, "code", grant_id, _iso(CODE_SECONDS), params=params)
         self.repo.audit("grant_created", org_id, user_id, grant_id, req["client_id"], name)
-        return construct_redirect_uri(redirect, code=code, state=state)
+        return construct_redirect_uri(redirect, code=code, state=state, iss=issuer())
 
     # ---- grants the person can see and end ----
     def list_grants(self, org_id: str, user_id: str) -> List[Dict[str, Any]]:
