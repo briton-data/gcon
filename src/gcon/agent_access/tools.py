@@ -1,5 +1,6 @@
 """
-The tools an AI agent gets: submit a job, see its status, list jobs, read its output, cancel it. Five, on purpose.
+The tools an AI agent gets: submit a job, see its status, wait for it, list jobs, read its output, cancel it, read its
+receipt, and see which workers are free. Eight, on purpose; none of them lets an agent hold a connection open for long.
 
 Each one calls the public API (/api/v1) in-process, presenting the grant's dedicated key, so the API's own authorization,
 tenant isolation, rate limit, idempotency and job lifecycle decide everything. There is no tool for API keys, GitHub
@@ -7,7 +8,9 @@ tokens or the GitHub App, callback secrets, billing, enrollment or account delet
 Anything returned to the agent that can be large (job output, output files) is cut at MAX_OUTPUT_BYTES, with a way to
 continue.
 """
+import asyncio
 import os
+import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
 
@@ -18,7 +21,14 @@ from mcp.server.mcpserver.exceptions import ToolError
 HARD_MAX_OUTPUT_BYTES = 64 * 1024
 TERMINAL = ("completed", "failed", "cancelled")
 _JOB_FIELDS = ("job_id", "client_reference", "status", "created_at", "completed_at", "runtime_seconds", "receipt_id",
-               "artifacts", "kind", "workflow_id")
+               "artifacts", "kind", "workflow_id", "verification")
+MAX_WAIT_SECONDS = 25          # one wait never holds the agent's tool call longer than this; call wait_for_job again
+_POLL_SECONDS = 1.5
+_RECEIPT_NOTE = (
+    "verified means the receipt's signature is intact and GCON recorded these values; it does not prove the "
+    "computation was correct. Independent evidence is a replicated run (verification.outcome 'agreed'). "
+    "worker_attestation is the worker's own signed statement, not GCON's."
+)
 
 
 def max_output_bytes() -> int:
@@ -78,13 +88,21 @@ class AgentTools:
 
     # ---- the tools ----
     async def submit_job(self, command: str, github: Optional[str] = None, code_bundle: Optional[str] = None,
-                         idempotency_key: Optional[str] = None, confirm_rerun: bool = False) -> Dict[str, Any]:
-        """Submit a job. Give `command` and where its code comes from: `github` as owner/repo@ref (the repository is
-        fetched at that exact commit) or `code_bundle` (the hash of a bundle already uploaded). Send the same
-        `idempotency_key` when retrying so the job is created once. A command identical to one already queued, running or
-        finished is refused unless `confirm_rerun` is true."""
+                         idempotency_key: Optional[str] = None, confirm_rerun: bool = False,
+                         verify_replicas: Optional[int] = None) -> Dict[str, Any]:
+        """Submit a job and return at once with its job_id (it does not wait; use wait_for_job). Give `command` and
+        where its code comes from: `github` as owner/repo@ref (the repository is fetched at that exact commit) or
+        `code_bundle` (the hash of a bundle already uploaded; `gcon run --code .` in a shell uploads the current
+        folder and runs it). Send the same `idempotency_key` when retrying so the job is created once. A command
+        identical to one already queued, running or finished is refused unless `confirm_rerun` is true.
+        `verify_replicas` (2 or more) runs the job on that many different workers and compares their output: it costs
+        that many times as much, so set it only when the person asked for independent verification."""
         grant = self._grant()
         body: Dict[str, Any] = {"command": command, "confirm_rerun": confirm_rerun}
+        if verify_replicas is not None:
+            if isinstance(verify_replicas, bool) or not isinstance(verify_replicas, int) or verify_replicas < 2:
+                raise ToolError("verify_replicas must be a whole number, 2 or more (or left out for a normal job).")
+            body["verify"] = {"replicas": verify_replicas}
         if github:
             body["github"] = github
         if code_bundle:
@@ -175,3 +193,72 @@ class AgentTools:
             raise self._fail(response, "The job was not cancelled")
         self.service.note_use(grant, "tool:cancel_job", job_id)
         return {"job_id": job_id, "cancelled": True, "status": "cancelled"}
+
+    async def wait_for_job(self, job_id: str, max_seconds: int = 20) -> Dict[str, Any]:
+        """Wait up to `max_seconds` (at most 25) for a job to finish, then return its status. `done` says whether it
+        reached completed, failed or cancelled; when it is false the job is still going, so call wait_for_job again
+        or come back later with job_status. A verified job also carries `verification` (agreed or disputed)."""
+        grant = self._grant()
+        limit = max(1, min(int(max_seconds), MAX_WAIT_SECONDS))
+        deadline = time.monotonic() + limit
+        path = f"/jobs/{quote(job_id, safe='')}"
+        while True:
+            response = await self._api(grant, "GET", path)
+            if response.status_code >= 300:
+                raise self._fail(response, "Job not found" if response.status_code == 404 else "Could not read the job")
+            job = response.json()
+            done = str(job.get("status", "")).lower() in TERMINAL
+            if done or time.monotonic() + _POLL_SECONDS > deadline:
+                self.service.note_use(grant, "tool:wait_for_job", job_id)
+                return {**_job_view(job, max_output_bytes(), with_output=True), "done": done}
+            await asyncio.sleep(_POLL_SECONDS)
+
+    async def get_receipt(self, receipt_id: str) -> Dict[str, Any]:
+        """The evidence for a finished job: what ran (input and output hashes), which worker ran it, whether the
+        signatures check out, and for a replicated job whether the replicas agreed. Take receipt_id from job_status."""
+        grant = self._grant()
+        response = await self._api(grant, "GET", f"/receipts/{quote(receipt_id, safe='')}")
+        if response.status_code >= 300:
+            raise self._fail(response, "Receipt not found" if response.status_code == 404 else "Could not read the receipt")
+        self.service.note_use(grant, "tool:get_receipt", receipt_id)
+        detail = response.json()
+        proof = detail.get("proof") or {}
+        keep = ("receipt_id", "job_id", "agent_id", "status", "issued_at", "input_hash", "output_hash",
+                "execution_proof", "replicas", "policy")
+        view = {k: detail.get(k) for k in keep if k in detail}
+        view["verified"] = detail.get("verified")
+        view["verification_message"] = detail.get("verification_message")
+        view["proof"] = {k: proof[k] for k in ("algorithm", "gpu", "runtime_seconds", "timestamp", "code_bundle_hash",
+                                                "output_files", "source_commit", "source_repo") if k in proof}
+        view["worker_attestation"] = detail.get("worker_attestation")
+        view["note"] = _RECEIPT_NOTE
+        return view
+
+    async def get_capacity(self) -> Dict[str, Any]:
+        """Your workers and your plan's limits, so you know before submitting whether a job can start: which workers
+        are idle, which have a GPU and how much of it is used, and why a worker cannot take jobs. Only your own
+        organization's workers are listed, not GCON's shared ones."""
+        grant = self._grant()
+        nodes = await self._api(grant, "GET", "/nodes")
+        if nodes.status_code >= 300:
+            raise self._fail(nodes, "Could not list workers")
+        plan = await self._api(grant, "GET", "/account/plan")
+        self.service.note_use(grant, "tool:get_capacity", "")
+        workers = []
+        for n in nodes.json():
+            workers.append({k: n.get(k) for k in ("node_id", "status", "gpu_name", "gpu_memory_total", "gpu_memory_used",
+                                                  "gpu_utilization_percent", "running_jobs", "draining", "quarantined",
+                                                  "sandboxed", "blockers") if k in n})
+        usable = [w for w in workers if w.get("status") == "idle" and not w.get("draining") and not w.get("quarantined")]
+        result: Dict[str, Any] = {
+            "workers": workers,
+            "summary": {"workers": len(workers), "idle_and_usable": len(usable),
+                        "idle_with_gpu": sum(1 for w in usable if w.get("gpu_name"))},
+            "note": "Only your own organization's workers are listed. A job that needs more idle workers than are free (for example verification with several replicas) waits until they are.",
+        }
+        if plan.status_code < 300:
+            p = plan.json()
+            result["plan"] = {k: p.get(k) for k in ("plan", "max_concurrent_jobs", "jobs_in_flight", "allowed_programs",
+                                                    "max_runtime_seconds", "verification") if k in p}
+        return result
+
