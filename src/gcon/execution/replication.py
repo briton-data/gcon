@@ -47,7 +47,11 @@ DEFAULT_TOLERANCE = 0.02  # 2% relative tolerance on comparable numeric fields
 # GCONCoordinator already does for the primary receipt) -- any
 # deviation here means the replicas produced genuinely different
 # output, not just noisy timing.
-_STRICT_FIELDS = ("output_hash",)
+_STRICT_FIELDS = ("output_hash", "output_files_hash")
+
+# output_files_hash is the hash of the (path, sha256) list of the files a code-bundle job wrote (see
+# coordinator._output_files_hash). It is None for any other job, and a field that is None on a replica is skipped
+# rather than compared, so a job without output files is judged on its output_hash alone, exactly as before.
 
 # Numeric fields that legitimately vary between honest runs on
 # different hardware (clock speed, thermal throttling, scheduling

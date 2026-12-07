@@ -34,7 +34,7 @@ class Scheduler:
             from gcon.execution.staking import StakeLedger
             self.stake_ledger = StakeLedger(control_plane)
 
-    def select_node(self, requires=None, org_id=None, require_sandbox=False, shared_pool=False):
+    def select_node(self, requires=None, org_id=None, require_sandbox=False, shared_pool=False, exclude_node_ids=None):
         """
         Select the least-loaded idle node satisfying `requires` (if
         given) and atomically claim it (marks it busy in the
@@ -79,6 +79,9 @@ class Scheduler:
         and a pool worker must be sandboxed whatever `require_sandbox`
         says: a worker serving several organizations has the sandbox as
         its only isolation boundary. Never applies to a job with no org.
+
+        `exclude_node_ids`: nodes that must not be chosen (a replacement replica must run on a worker that has not
+        already run this job, or two "independent" replicas would be one machine). None changes nothing.
         """
 
         def score(info):
@@ -95,6 +98,8 @@ class Scheduler:
             filters.append(lambda info: self.stake_ledger.meets_minimum(info["node"].node_id))
         if require_sandbox:
             filters.append(lambda info: bool(getattr(info["node"], "sandboxed", False)))
+        if exclude_node_ids:
+            filters.append(lambda info: info["node"].node_id not in exclude_node_ids)
         base_filters = list(filters)
 
         def claim(extra):

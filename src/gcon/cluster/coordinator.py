@@ -1232,6 +1232,18 @@ class GCONCoordinator:
                 fields["source_repo"] = source["repo"]
         return fields
 
+    def _output_files_hash(self, job_id, job, node_id):
+        """One hash for the files this node's run of a code-bundle job wrote (path and sha256 of each, in path order),
+        so replicas can be compared on what they wrote and not only on what they printed. A replica that wrote no
+        files hashes the empty list, so "wrote nothing" and "wrote something" differ. None for a job that has no
+        code bundle (no files are tracked for it): such a job is compared on its output hash alone."""
+        if not job.get("code_bundle"):
+            return None
+        manifest = self.output_store.manifest(job_id, node_id)
+        return self.verifier.hash_data({"files": sorted(
+            [str(entry.get("path")), str(entry.get("sha256"))] for entry in manifest
+        )})
+
     def _must_sandbox(self, job):
         """
         True if this job may only run on a worker that executes it inside a
@@ -2787,6 +2799,65 @@ class GCONCoordinator:
         successes = []  # list of (node, result, attempt_id) for nodes that completed
         failures = []   # list of (node, exception) for nodes that errored
 
+        # A replica LOST to the infrastructure (the worker dropped, the transport failed or timed out: an exception
+        # from send_job, not a result whose status is an error) is replaced on another worker, so a job that asked
+        # for N-way verification still gets N. A job that fails on its own code is not retried: that would fail the
+        # same way again. At most `requested` replacements per job, and never on a worker that already ran it.
+        requested = (job.get("verify") or {}).get("replicas", 2)
+        replacements_left = [requested]
+        used_node_ids = {n.node_id for n in nodes}
+        all_nodes = list(nodes)
+        replaced = []  # {"replaces": lost node id, "node_id": replacement node id}
+
+        def replace_lost_replica(lost_node):
+            if job.get("cancel_requested") or job.get("attempt_number") != dispatch_attempt_number:
+                return
+            with results_lock:
+                if replacements_left[0] <= 0:
+                    return
+                replacements_left[0] -= 1
+                excluded = set(used_node_ids)
+            try:
+                replacement = self.scheduler.select_node(
+                    requires=job.get("requires"), org_id=job.get("org_id"),
+                    require_sandbox=self._must_sandbox(job),
+                    shared_pool=self._shared_pool_allowed(job),
+                    exclude_node_ids=excluded,
+                )
+            except Exception as select_error:
+                self.telemetry.warning(
+                    f"[WARN] Could not look for a replacement replica for '{job_id}': {select_error!r}",
+                    trace_id=job.get("trace_id"), job_id=job_id,
+                )
+                return
+            if replacement is None:
+                self.telemetry.warning(
+                    f"[WARN] No other worker available to replace lost replica '{lost_node.node_id}' of job "
+                    f"'{job_id}'; the verification will be recorded as incomplete.",
+                    event_type="replica_replacement_unavailable", trace_id=job.get("trace_id"),
+                    job_id=job_id, node_id=lost_node.node_id,
+                )
+                return
+            replacement.status = "busy"
+            try:
+                self.registry.heartbeat(replacement.node_id, "busy", replacement.heartbeat()["timestamp"])
+            except ValueError:
+                return  # deregistered between being claimed and now
+            with results_lock:
+                used_node_ids.add(replacement.node_id)
+                all_nodes.append(replacement)
+                replaced.append({"replaces": lost_node.node_id, "node_id": replacement.node_id})
+            with self.jobs_lock:
+                job["replica_node_ids"] = [n.node_id for n in all_nodes]
+                self._note_execution_pool(job, all_nodes)
+            self.telemetry.warning(
+                f"[REPLICA] Replica on '{lost_node.node_id}' of job '{job_id}' was lost; re-running it on "
+                f"'{replacement.node_id}'.",
+                event_type="replica_replaced", trace_id=job.get("trace_id"), job_id=job_id,
+                node_id=replacement.node_id, payload={"replaces": lost_node.node_id},
+            )
+            run_one(replacement)
+
         def run_one(node):
             try:
                 response = self.communication.send_job(
@@ -2824,6 +2895,7 @@ class GCONCoordinator:
 
                 with results_lock:
                     failures.append((node, e))
+                replace_lost_replica(node)
                 return
 
             node.status = "idle"
@@ -2853,6 +2925,7 @@ class GCONCoordinator:
                 job["replica_failures"] = [
                     {"node_id": n.node_id, "error": str(e)} for n, e in failures
                 ]
+                job["replica_replacements"] = list(replaced)
 
         # No replica produced a result at all -- fail the job exactly the
         # way the single-node path fails on a dispatch error. Every node
@@ -2954,6 +3027,7 @@ class GCONCoordinator:
                 per_node_attempt_id[node.node_id] = attempt_id
                 comparable.append({
                     "output_hash": output_hash,
+                    "output_files_hash": self._output_files_hash(job_id, job, node.node_id),
                     "metrics": result.get("metrics", {}),
                 })
 
@@ -2979,6 +3053,8 @@ class GCONCoordinator:
                         # replicas is a weaker statement than 3 of 3, and the record should say so itself.
                         "requested": verify_cfg.get("replicas", 2),
                         "incomplete": len(witnesses) < verify_cfg.get("replicas", 2),
+                        # how many lost replicas were re-run on another worker to reach `requested`
+                        "replaced": len(replaced),
                         "witnesses": witnesses,
                         "compared_fields": comparison["compared_fields"],
                         "mismatches": comparison["mismatches"],
