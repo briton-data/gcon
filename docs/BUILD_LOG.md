@@ -208,3 +208,12 @@ To get real cross-host HA: guard the lease update (compare-and-swap on holder an
 - **Not verified:** the smoke tests have never run (no Docker here), so the sandbox claims in `docs/WORKER_SANDBOX.md` are still only checked against a stand-in and by the worker's own start-up probe. No real GPU job. Whether `docker image inspect` and `docker rm -f` behave as written on your Docker version.
 - **Next, one area at a time, each needing your approval:** evidence and receipts, then verification, then assurance.
 
+## 2026-12-06: Evidence/receipts and verification, round 1 (additive; no receipt or proto change)
+
+- **Approved by you:** "go ahead" on evidence/receipts and verification. Nothing here changes the receipt format, the proto, or when a job counts as completed.
+- **Built:** `Coordinator._persist_receipt` replaces the two inline save blocks (single-node and replica): three tries (the save is idempotent on the receipt hash), then a `receipt_persist_failed` event instead of a log line only. A failed receipt creation is now a `receipt_generation_failed` event (job id, node, error) instead of a log line only. A replicated job's `verification` record gains `requested` and `incomplete`.
+- **New doc:** `docs/RECEIPTS_AND_VERIFICATION.md`: which receipt fields are signed by whom, what `verified` means, how a receipt can go missing and how to find it, the signing key and its backup, and exactly what replica agreement compares.
+- **Tests:** `tests/cluster/test_receipt_saving_and_replica_record.py` (5). They fail on the previous coordinator and pass on this one.
+- **Found, not changed (needs your decision):** (1) replicas are compared on stdout hash only: the output files of a code-bundle job are not compared, although each replica's receipt lists them with hashes. Comparing them is a verification-semantics change: a job that writes a timestamp into a file would start to be disputed. (2) A replica lost mid-run is not replaced (the job completes with the survivors, recorded as `incomplete`). (3) A disputed job is still `completed` by design. (4) The signing key has no automatic backup; the doc says to back it up.
+- **Not verified:** nothing here has run against a real database failure, only against a simulated one.
+
