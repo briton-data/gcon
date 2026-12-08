@@ -141,7 +141,8 @@ class AgentAccess:
         return {
             "client_name": client.get("client_name") or "An AI assistant",
             "redirect_host": urlsplit(req["params"]["redirect_uri"]).hostname,
-            "can": ["Submit jobs to your GCON cluster", "Read the status and output of your jobs", "Cancel your jobs"],
+            "can": ["Submit jobs to your GCON cluster", "Read the status and output of your jobs", "Cancel your jobs",
+                    "See your workers and your plan's limits, and read the receipts of your jobs"],
             "cannot": ["Manage API keys", "See or change GitHub tokens or callback secrets", "See billing", "Delete your account"],
         }
 
