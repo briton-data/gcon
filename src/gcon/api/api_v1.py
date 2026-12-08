@@ -144,8 +144,10 @@ class JobOut(BaseModel):
         default=None,
         description=(
             "For a replicated (verify) job, whether the replicas agreed: outcome is "
-            "'agreed', 'disputed' (the replicas produced different output) or "
-            "'unavailable' (they could not be compared). A disputed job still has "
+            "'agreed', 'disputed' (the replicas printed different output or, for a job that ran uploaded "
+            "code, wrote different files) or 'unavailable' (they could not be compared). requested, "
+            "replicas, incomplete and replaced say how many workers were asked for, how many finished, "
+            "whether fewer finished, and how many lost ones were re-run. A disputed job still has "
             "status 'completed' and still carries the first replica's output -- check "
             "this before acting on it. None for a job that was not replicated."
         ),
