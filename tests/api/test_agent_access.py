@@ -195,6 +195,7 @@ class TestConsent:
         info = client.get(f"/api/v1/agent/consent/{rid}", headers=h).json()
         assert info["client_name"] == "Claude" and info["redirect_host"] == "claude.ai"
         assert any("API keys" in c for c in info["cannot"])
+        assert any("receipts" in c and "workers" in c for c in info["can"])        # what get_receipt and get_capacity show
 
     def test_consent_needs_a_signed_in_user(self, stack):
         client, _, _ = stack
