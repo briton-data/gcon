@@ -57,3 +57,4 @@ __all__ = [
     "LeaseRepository",
     "TelemetryRepository",
 ]
+from gcon.persistence.repositories.policy_evaluations import PolicyEvaluationRepository

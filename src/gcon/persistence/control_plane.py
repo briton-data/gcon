@@ -31,6 +31,7 @@ from gcon.persistence.repositories import (
     TelemetryRepository,
     NodeEnrollmentAuditRepository,
     IdempotencyKeyRepository,
+    PolicyEvaluationRepository,
     WorkflowIdempotencyKeyRepository,
     OrgPoolSettingsRepository,
     SharedPoolNodeRepository,
@@ -64,6 +65,7 @@ class ControlPlane:
         self.jobs = JobRepository(self.db)
         self.job_attempts = JobAttemptRepository(self.db)
         self.receipts = ReceiptRepository(self.db)
+        self.policy_evaluations = PolicyEvaluationRepository(self.db)
         self.heartbeats = HeartbeatRepository(self.db)
         self.cluster_events = ClusterEventRepository(self.db)
         self.execution_logs = ExecutionLogRepository(self.db)

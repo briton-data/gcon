@@ -829,4 +829,25 @@ MIGRATIONS: List[Migration] = [
             "CREATE INDEX idx_agent_audit_org ON agent_audit (org_id, at)",
         ],
     ),
+    Migration(
+        version=23,
+        name="policy_evaluations",
+        up_sql=[
+            # The result of the policy check made on each receipt (PolicyEngine.evaluate), kept so the Assure counts
+            # survive a restart. Before this, the result lived only on the in-memory receipt and the counters reset to
+            # zero whenever the coordinator restarted. One row per receipt (a replicated job has one per replica).
+            # Rows exist only for receipts evaluated after this migration; older receipts have none, and the counts
+            # say so rather than guessing. No foreign key: the row is kept whether or not the receipt row was saved.
+            """
+            CREATE TABLE policy_evaluations (
+                receipt_id    TEXT PRIMARY KEY,
+                job_id        TEXT NOT NULL,
+                trusted       INTEGER NOT NULL,
+                failed_checks TEXT,
+                evaluated_at  TEXT NOT NULL
+            )
+            """,
+            "CREATE INDEX idx_policy_evaluations_job ON policy_evaluations (job_id)",
+        ],
+    ),
 ]
