@@ -559,10 +559,12 @@ class PresentationLayer:
         receipt's policy_report per call -- this is part of the
         websocket payload, so it runs on every dashboard tick.
 
-        Note the `evaluated` field: these counts are per-process, not
-        lifetime, because policy_report is not a persisted column.
-        The pillar uses it to distinguish "nothing evaluated yet"
-        from "everything passed".
+        Note the `evaluated` field: with a database these are the
+        stored results (policy_evaluations, migration 23) and survive a
+        restart, but they cover only receipts evaluated since that
+        table existed; without a database they are this process's own
+        totals. The pillar uses `evaluated` to distinguish "nothing
+        evaluated yet" from "everything passed".
         """
         return self.coordinator.get_policy_evaluation_counts()
 

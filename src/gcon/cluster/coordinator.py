@@ -222,8 +222,9 @@ class GCONCoordinator:
         # a persisted column, so unlike the verification counts these
         # cannot be rebuilt by a DB query -- they count evaluations
         # performed by THIS coordinator process and reset on restart.
-        # get_policy_evaluation_counts() reports that honestly rather
-        # than presenting a post-restart zero as "nothing failed".
+        # With a database each result is also stored (policy_evaluations,
+        # migration 23) and the totals are read from there; these in-memory
+        # counters are what a coordinator without a database uses.
         self._policy_compliant_count = 0
         self._policy_exception_count = 0
         # Per-replica receipt trail for verify-tagged jobs (see
@@ -2689,7 +2690,7 @@ class GCONCoordinator:
                     # overwrite what the real, current attempt already
                     # reported.
                     job["policy_report"] = policy_report
-                self._record_policy_result(policy_report)
+                self._record_policy_result(policy_report, receipt.get("receipt_id"), job_id)
                 if not policy_report["trusted"]:
                     failed_checks = [
                         c["message"] for c in policy_report["checks"] if not c["passed"]
@@ -3111,7 +3112,7 @@ class GCONCoordinator:
                 # that specific node's run, not a single job-wide verdict.
                 policy_report = self.policy_engine.evaluate(receipt)
                 receipt["policy_report"] = policy_report
-                self._record_policy_result(policy_report)
+                self._record_policy_result(policy_report, receipt.get("receipt_id"), job_id)
 
                 is_primary = not first_success_seen and not is_stale
                 first_success_seen = True
@@ -5090,41 +5091,47 @@ class GCONCoordinator:
             verified = self._verified_receipt_count
         return {"total": total, "verified": verified, "unverified": total - verified}
 
-    def _record_policy_result(self, policy_report):
-        """Fold one PolicyEngine.evaluate() result into the running
-        assurance totals. Called once per receipt that actually gets
-        evaluated -- including once per replica on a verify-tagged
-        job, since each replica carries its own policy_report.
+    def _record_policy_result(self, policy_report, receipt_id=None, job_id=None):
+        """Fold one PolicyEngine.evaluate() result into the Assure totals. Called once per receipt that actually gets
+        evaluated -- including once per replica on a verify-tagged job, since each replica carries its own
+        policy_report.
 
-        Counted incrementally for the same reason receipt
-        verification is (see _verified_receipt_count): the Assure
-        pillar is rendered on every websocket tick, and scanning
-        every receipt's policy_report per tick would be O(total
-        receipts) forever.
-        """
+        Counted incrementally in memory (the Assure pillar is rendered on every websocket tick) AND, when there is a
+        database, saved as one row per receipt (policy_evaluations), so the totals survive a restart. A failed save is
+        an event (policy_result_persist_failed), never a failed job: the in-memory count still holds until a restart."""
         if not policy_report:
             return
+        trusted = bool(policy_report.get("trusted"))
         with self.receipts_lock:
-            if policy_report.get("trusted"):
+            if trusted:
                 self._policy_compliant_count += 1
             else:
                 self._policy_exception_count += 1
+        if self.control_plane is not None and receipt_id:
+            failed = [c.get("message") for c in (policy_report.get("checks") or []) if not c.get("passed")]
+            try:
+                self.control_plane.policy_evaluations.record(
+                    receipt_id, job_id or "", trusted, failed, datetime.now(UTC).isoformat())
+            except Exception as e:
+                self.telemetry.warning(
+                    f"[WARN] Policy result for receipt '{receipt_id}' could not be saved; the Assure totals will not "
+                    f"include it after a restart: {e!r}",
+                    event_type="policy_result_persist_failed", job_id=job_id, payload={"error": repr(e)},
+                )
 
     def get_policy_evaluation_counts(self):
-        """Aggregate assurance counts for the control plane's Assure
-        pillar.
+        """Aggregate counts for the control plane's Assure pillar: {"compliant", "exceptions", "evaluated"}.
 
-        `evaluated` is the number of policy evaluations this
-        coordinator process has performed since it started -- NOT the
-        lifetime total. policy_report is attached to an in-memory
-        receipt and has no persisted column, so unlike
-        get_receipt_verification_counts() these figures cannot be
-        rebuilt from the database after a restart. The caller gets
-        `evaluated` alongside the two counts so it can tell "no
-        exceptions yet" apart from "this process has evaluated
-        nothing", instead of rendering a post-restart zero as a clean
-        bill of health.
-        """
+        With a database these are the stored results (policy_evaluations), so they survive a restart; they cover
+        receipts evaluated since that table existed (receipts from before have no stored result, and are not
+        guessed). Without a database, or if it cannot be read, they are this process's own running totals, which
+        start again at zero. `evaluated` is returned so a caller can tell "no exceptions yet" from "nothing
+        evaluated" and not show a zero as a clean bill of health."""
+        if self.control_plane is not None:
+            try:
+                return self.control_plane.policy_evaluations.counts()
+            except Exception as e:
+                _log_line(f"[WARN] Could not read stored policy results, using this process's own totals: {e!r}")
         with self.receipts_lock:
             compliant = self._policy_compliant_count
             exceptions = self._policy_exception_count
