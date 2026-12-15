@@ -18,10 +18,15 @@ from .spec import NAME_RE, build_payload
 GCON_STDOUT_CAP = 5 * 1024 * 1024  # GCON truncates a job's stdout beyond this, so a comparison would be meaningless
 
 
-def _submit(client, payload, key, box):
+def _submit(client, payload, key, box, code_dir=None):
     try:
         body = dict(payload)
         body["confirm_rerun"] = True  # a shadow run is a deliberate repeat of a command
+        if code_dir:
+            # GCON runs only work that comes with its code: send the folder the local command runs in.
+            from . import bundle
+            zipped, _files = bundle.build(code_dir)
+            body["code_bundle"] = client.upload_code(zipped)["code_bundle"]
         box["job_id"] = client.submit(body, key).get("job_id")
     except (ApiError, NetworkError) as exc:
         box["error"] = str(getattr(exc, "detail", exc))
@@ -61,7 +66,7 @@ def compare(local_stdout, job, receipt):
                        "or a different environment in GCON's container.")
 
 
-def run_shadow(cmd_args, client_factory, name=None, gpu=False, wait=600, report_path=None, err=sys.stderr):
+def run_shadow(cmd_args, client_factory, name=None, gpu=False, wait=600, report_path=None, err=sys.stderr, code=None):
     """Returns the local command's exit code, always."""
     command = shlex.join(cmd_args)
     spec = {"name": name or "shadow-" + time.strftime("%Y%m%d-%H%M%S"), "command": command}
@@ -74,7 +79,7 @@ def run_shadow(cmd_args, client_factory, name=None, gpu=False, wait=600, report_
         payload = build_payload(spec)
         client = client_factory()
         key = "shadow-" + hashlib.sha256((command + str(time.time())).encode()).hexdigest()[:36]
-        thread = threading.Thread(target=_submit, args=(client, payload, key, box), daemon=True)
+        thread = threading.Thread(target=_submit, args=(client, payload, key, box, code), daemon=True)
         thread.start()
     except Exception as exc:  # shadow is best effort
         box["error"] = str(exc)

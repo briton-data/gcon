@@ -343,7 +343,7 @@ def cmd_shadow(a):
         err("Give the command to run after --, for example: gcon shadow -- python eval.py")
         return SPEC
     return shadow_mod.run_shadow(cmd, lambda: Client(base_url=a.url), name=a.name, gpu=a.gpu,
-                                 wait=a.wait, report_path=a.report)
+                                 wait=a.wait, report_path=a.report, code=a.code)
 
 
 def write_ci_outputs(job, rc, text):
@@ -400,6 +400,7 @@ def parser():
     h = sub.add_parser("shadow", help="run your command as usual and compare against a GCON copy; exit code is always yours")
     h.add_argument("--name")
     h.add_argument("--gpu", action="store_true")
+    h.add_argument("--code", metavar="DIR", help="the folder your command runs in; GCON's copy needs it (without it GCON refuses the copy and the result is not_comparable)")
     h.add_argument("--wait", type=int, default=600, help="seconds to wait for GCON after your command ends (0 = do not wait)")
     h.add_argument("--report", metavar="FILE", help="write a JSON report")
     h.add_argument("command", nargs="*", help="after --, your command")

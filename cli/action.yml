@@ -13,6 +13,9 @@ inputs:
   command:
     description: Command to run instead of a spec file (required for mode shadow).
     default: ""
+  code:
+    description: "The folder your command runs in, uploaded with the job (run actions/checkout first). GCON runs only work that comes with its code. Empty to send none."
+    default: "."
   fail-on:
     description: Verdicts that fail the step (mode run).
     default: "disputed,invalid,attestation_mismatch,policy_violation"
@@ -43,6 +46,7 @@ runs:
         IN_MODE: ${{ inputs.mode }}
         IN_FILE: ${{ inputs.file }}
         IN_COMMAND: ${{ inputs.command }}
+        IN_CODE: ${{ inputs.code }}
         IN_FAIL_ON: ${{ inputs.fail-on }}
         IN_REQUIRE: ${{ inputs.require-verified }}
       run: |
@@ -57,10 +61,13 @@ runs:
         if [ "$IN_MODE" = "shadow" ]; then
           [ -n "$IN_COMMAND" ] || { echo "mode shadow needs 'command'"; exit 3; }
           mapfile -t ARGV < <(split "$IN_COMMAND")
-          exec "$G" shadow -- "${ARGV[@]}"
+          SH=(shadow)
+          [ -n "$IN_CODE" ] && SH+=(--code "$IN_CODE")
+          exec "$G" "${SH[@]}" -- "${ARGV[@]}"
         fi
         args=(run --fail-on "$IN_FAIL_ON")
         [ "$IN_REQUIRE" = "true" ] && args+=(--require-verified)
+        [ -n "$IN_CODE" ] && args+=(--code "$IN_CODE")
         if [ -n "$IN_COMMAND" ]; then
           mapfile -t ARGV < <(split "$IN_COMMAND")
           exec "$G" "${args[@]}" -- "${ARGV[@]}"

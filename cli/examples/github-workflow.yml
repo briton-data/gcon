@@ -11,6 +11,7 @@ jobs:
         with:
           api-key: ${{ secrets.GCON_API_KEY }}
           file: gcon.yaml
+          code: .                              # the checked-out repository is uploaded with the job (the default)
           require-verified: "false"
 
   # Alternative: shadow mode. Your normal step runs unchanged; GCON never affects the result.
@@ -23,3 +24,4 @@ jobs:
           mode: shadow
           api-key: ${{ secrets.GCON_API_KEY }}
           command: python eval.py --split test
+          code: .

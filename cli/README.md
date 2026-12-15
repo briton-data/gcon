@@ -56,12 +56,12 @@ The signed receipt records the exact commit (`source_commit`). The repository's 
 The token is read from `$GCON_GITHUB_TOKEN` or stdin (a hidden prompt on a terminal), never from an argument, and cannot be
 read back from GCON. See `docs/GITHUB_SOURCE.md`.
 
-`gcon shadow` and the GitHub Action do not attach code yet, so the API refuses their jobs (shadow reports `not_comparable`).
+`gcon shadow --code DIR` and the GitHub Action's `code` input (default `.`, the checked-out repository) attach code the same way. Without it the API refuses their jobs (shadow reports `not_comparable`).
 `--code` is required except with `--dry-run`. The spec file fields `code` and `outputs` are still refused: use the flags.
 
 ## Shadow mode: try it without risking anything
 
-    gcon shadow -- python eval.py --split test
+    gcon shadow --code . -- python eval.py --split test
 
 Your command runs exactly as before (stdin and stderr untouched, stdout streamed live) and **its exit code is always
 the exit code of `gcon shadow`**. In the background GCON runs a copy. When yours ends, the CLI compares your stdout
@@ -106,4 +106,4 @@ The CLI **refuses** them with an explanation instead of ignoring them, so a spec
 
 ## Not verified
 
-Tested with unit tests and a fake API only (30 tests, `python -m unittest discover -s tests`). Not run against the live API from where this was written (no network). The GitHub Action has been checked as valid YAML only; it has not run on a real runner. Try `--dry-run` first, then one `echo` job, then shadow mode on a harmless command.
+Tested with unit tests and a fake API only (89 tests, `python -m unittest discover -s tests`). Not run against the live API from where this was written (no network). The GitHub Action has been checked as valid YAML only; it has not run on a real runner. Try `--dry-run` first, then one `echo` job, then shadow mode on a harmless command.

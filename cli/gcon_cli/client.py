@@ -4,6 +4,8 @@ import time
 
 import requests
 
+from . import __version__
+
 DEFAULT_URL = "https://gcon-web.vercel.app"
 
 
@@ -26,7 +28,7 @@ class Client:
         self.timeout = timeout
         self.s = requests.Session()
         self.s.headers.update({"Authorization": "Bearer " + self.api_key, "Accept": "application/json",
-                               "User-Agent": "gcon-cli/0.1"})
+                               "User-Agent": "gcon-cli/" + __version__})
 
     def _req(self, method, path, retries=2, **kw):
         last = None
