@@ -91,6 +91,29 @@ def _enroll_token() -> str:
     return os.environ.get("GCON_ENROLL_TOKEN", "")
 
 
+def _legacy_token_unusable():
+    """None while the single shared GCON_ENROLL_TOKEN may still enroll a worker; otherwise the reason it may not.
+
+    That token has no organization and, by itself, never expires. GCON_ENROLL_TOKEN_EXPIRES_AT (ISO 8601; a value with no
+    time zone is read as UTC) gives it an end: after that moment it enrolls nothing, while the environment variable
+    still opens the enroll port, which per-organization and fleet tokens need. Unset, behaviour is as it always was. A
+    value that cannot be read is treated as already expired, because the safe mistake for a credential is to stop
+    accepting it."""
+    raw = os.environ.get("GCON_ENROLL_TOKEN_EXPIRES_AT", "").strip()
+    if not raw:
+        return None
+    try:
+        when = datetime.fromisoformat(raw)
+    except ValueError:
+        logger.error("GCON_ENROLL_TOKEN_EXPIRES_AT=%r is not an ISO 8601 date; the shared enroll token is refused until it is fixed", raw)
+        return "the shared enroll token is switched off (its expiry setting is unreadable); use a per-organization enroll token"
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    if datetime.now(UTC) >= when:
+        return "the shared enroll token has expired; use a per-organization enroll token"
+    return None
+
+
 def _enroll_plaintext_allowed() -> bool:
     """
     GCON_ENROLL_INSECURE=1 serves the enroll port WITHOUT TLS, the way it
@@ -524,6 +547,14 @@ class AgentControlServicer(pb_grpc.AgentControlServicer):
                         reason="invalid or missing enroll token",
                     )
                 return pb.EnrollResponse(accepted=False, reason="invalid or missing enroll token")
+            # Only someone who already holds the shared token is told that it has run out.
+            legacy_unusable = _legacy_token_unusable()
+            if legacy_unusable:
+                if self.control_plane is not None:
+                    self.control_plane.node_enrollment_audit.record(
+                        node_id=node_label, accepted=False, source_ip=source_ip, reason=legacy_unusable,
+                    )
+                return pb.EnrollResponse(accepted=False, reason=legacy_unusable)
         if not request.node_id:
             if self.control_plane is not None:
                 self.control_plane.node_enrollment_audit.record(
@@ -1036,6 +1067,13 @@ class GrpcTransport(Transport):
                     enroll_bind_addr,
                 )
             self._enroll_server.start()
+            if os.environ.get("GCON_ENROLL_TOKEN_EXPIRES_AT", "").strip():
+                logger.info("The shared GCON_ENROLL_TOKEN ends at %s (GCON_ENROLL_TOKEN_EXPIRES_AT)",
+                            os.environ["GCON_ENROLL_TOKEN_EXPIRES_AT"].strip())
+            else:
+                logger.warning(
+                    "The shared GCON_ENROLL_TOKEN never expires (set GCON_ENROLL_TOKEN_EXPIRES_AT to end it); "
+                    "workers it enrolls belong to no organization.")
         else:
             logger.warning(
                 "Worker self-enrollment is DISABLED: the enroll port is not open because "
