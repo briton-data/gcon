@@ -452,6 +452,8 @@ class GCONCoordinator:
         # in tests) are still picked up.
         self._retention_policy = None
         self._last_retention_sweep = 0.0
+        self._last_file_sweep = 0.0
+        self._file_retention_warned = False
         self.restore_from_persistence()
 
         # The thread is a small supervisor around scheduler_loop: it restarts
@@ -1857,6 +1859,7 @@ class GCONCoordinator:
 
         self._sample_health_and_trust()
         self._maybe_sweep_retention()
+        self._maybe_sweep_stored_files()
 
     def _publish_lease_event(self, event_type, payload):
         self.event_bus.publish(Event(
@@ -1892,6 +1895,51 @@ class GCONCoordinator:
                 _log_line(f"[RETENTION] Purged: {removed}")
         except Exception as e:
             _log_line(f"[RETENTION] Sweep failed: {e!r}")
+
+    def _maybe_sweep_stored_files(self):
+        """Delete old uploaded code bundles and old job output files from disk, when GCON_FILE_RETENTION_DAYS is set
+        (a number of days; unset = keep everything, as before). Same cadence as the database retention sweep
+        (GCON_RETENTION_SWEEP_INTERVAL_SECONDS). A bundle or output folder that a queued or running job (or a
+        workflow job not yet submitted) still needs is never deleted, whatever its age. Receipts keep the names and
+        hashes of what was deleted; the files themselves cannot be downloaded afterwards, and a finished job cannot be
+        retried once its bundle is gone. A value that is not a positive number deletes nothing and is logged once."""
+        raw = os.environ.get("GCON_FILE_RETENTION_DAYS", "").strip()
+        if not raw:
+            return
+        interval = float(os.environ.get("GCON_RETENTION_SWEEP_INTERVAL_SECONDS", "300"))
+        now = time.monotonic()
+        if now - self._last_file_sweep < interval:
+            return
+        self._last_file_sweep = now
+        try:
+            days = float(raw)
+            if not days > 0:
+                raise ValueError(raw)
+        except ValueError:
+            if not self._file_retention_warned:
+                self._file_retention_warned = True
+                _log_line(f"[RETENTION] GCON_FILE_RETENTION_DAYS={raw!r} is not a positive number of days; stored files are kept.")
+            return
+        cutoff = time.time() - days * 86400
+        try:
+            with self.jobs_lock:
+                live = [(job_id, job) for job_id, job in self.jobs.items()
+                        if str(job.get("status", "")).lower() not in ("completed", "failed", "cancelled")]
+                known = set(self.jobs)
+            keep_jobs = {job_id for job_id, _ in live}
+            keep_bundles = {job.get("code_bundle") for _, job in live if job.get("code_bundle")}
+            # A workflow job that has not been submitted yet is not in self.jobs but will need its code.
+            for workflow in list(self.workflow_engine.workflows.values()):
+                for wjob in workflow.jobs.values():
+                    if wjob.job_id not in known and wjob.metadata.get("code_bundle"):
+                        keep_bundles.add(wjob.metadata["code_bundle"])
+            bundles = self.code_store.purge_older_than(cutoff, keep_bundles)
+            outputs = self.output_store.purge_older_than(cutoff, keep_jobs)
+            if bundles or outputs:
+                _log_line(f"[RETENTION] Deleted {bundles} stored code bundle(s) and {outputs} job output folder(s) "
+                          f"older than {days:g} day(s).")
+        except Exception as e:
+            _log_line(f"[RETENTION] Stored-file sweep failed: {e!r}")
 
     def _sample_health_and_trust(self):
         """

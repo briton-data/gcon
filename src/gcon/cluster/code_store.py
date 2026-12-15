@@ -15,6 +15,7 @@ Both directories are created on first write, not at start-up.
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 import threading
 from typing import Dict, List, Optional
@@ -102,6 +103,37 @@ class CodeBundleStore:
 
     def exists(self, org_id, bundle_hash) -> bool:
         return self.path(org_id, bundle_hash) is not None
+
+    def purge_older_than(self, cutoff_epoch: float, keep_hashes=()) -> int:
+        """Delete stored bundles last written before `cutoff_epoch` (seconds since 1970), except those whose hash is in
+        `keep_hashes` (a bundle a queued or running job still needs). Uploading the same bytes again rewrites the file,
+        so a bundle in use today is not old. Returns how many were deleted; an organization's folder left empty goes too."""
+        keep = set(keep_hashes)
+        removed = 0
+        try:
+            org_dirs = [e.path for e in os.scandir(self.root) if e.is_dir()]
+        except OSError:
+            return 0
+        for org_dir in org_dirs:
+            try:
+                names = os.listdir(org_dir)
+            except OSError:
+                continue
+            for name in names:
+                if not name.endswith(".zip") or name[:-4] in keep:
+                    continue
+                path = os.path.join(org_dir, name)
+                try:
+                    if os.path.getmtime(path) < cutoff_epoch:
+                        os.unlink(path)
+                        removed += 1
+                except OSError:
+                    pass
+            try:
+                os.rmdir(org_dir)            # only succeeds when empty
+            except OSError:
+                pass
+        return removed
 
 
 class OutputRejected(Exception):
@@ -201,3 +233,35 @@ class OutputStore:
             return None
         path = os.path.join(self._node_dir(job_id, node_id), "blobs", sha256)
         return path if os.path.isfile(path) else None
+
+    def purge_older_than(self, cutoff_epoch: float, keep_job_ids=()) -> int:
+        """Delete the output folders of jobs whose newest file is older than `cutoff_epoch`, except jobs in
+        `keep_job_ids` (still queued or running). Returns how many job folders were deleted. The receipt keeps the
+        file names and hashes; the files themselves are gone, so downloading them reports "not found"."""
+        keep = {_key(j) for j in keep_job_ids}
+        removed = 0
+        try:
+            job_dirs = [e for e in os.scandir(self.root) if e.is_dir()]
+        except OSError:
+            return 0
+        for entry in job_dirs:
+            if entry.name in keep:
+                continue
+            newest = 0.0
+            for root_dir, _dirs, files in os.walk(entry.path):
+                for name in files:
+                    try:
+                        newest = max(newest, os.path.getmtime(os.path.join(root_dir, name)))
+                    except OSError:
+                        pass
+            if newest == 0.0:
+                try:
+                    newest = entry.stat().st_mtime       # an empty folder is as old as the folder
+                except OSError:
+                    continue
+            if newest < cutoff_epoch:
+                with self._lock:
+                    shutil.rmtree(entry.path, ignore_errors=True)
+                removed += 1
+        return removed
+
