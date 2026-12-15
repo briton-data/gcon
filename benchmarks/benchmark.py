@@ -815,8 +815,10 @@ class Load:
                     self.api.call("GET", f"/receipts/{rid}", self.key_of(rti), label=ep)
             elif ep == "POST /workflows":
                 n = rnd.randrange(10 ** 9)
+                bundle = self.api.bundle(key)
                 self.api.call("POST", "/workflows", key, {"name": f"wf{n}", "jobs": [
-                    {"job_id": "a", "command": "echo a"}, {"job_id": "b", "command": "echo b", "depends_on": ["a"]}]},
+                    {"job_id": "a", "command": "echo a", "code_bundle": bundle},
+                    {"job_id": "b", "command": "echo b", "code_bundle": bundle, "depends_on": ["a"]}]},
                     label=ep)
             elif ep == "KEYS":
                 code, doc = self.api.json("POST", "/auth/api-keys", key, {"name": f"bench-{rnd.randrange(10**9)}"}, label="POST /auth/api-keys")
@@ -853,7 +855,7 @@ def smoke(api, load, routes, tenants, with_leases=False):
     ok, doc = api.json("POST", "/jobs", key,
                        {"command": "echo smoke", "client_reference": "smoke-1", "code_bundle": api.bundle(key)}, label="POST /jobs")
     jid = doc.get("job_id") if isinstance(doc, dict) else None
-    code, wf = api.json("POST", "/workflows", key, {"name": "smoke", "jobs": [{"job_id": "a", "command": "echo a"}]}, label="POST /workflows")
+    code, wf = api.json("POST", "/workflows", key, {"name": "smoke", "jobs": [{"job_id": "a", "command": "echo a", "code_bundle": api.bundle(key)}]}, label="POST /workflows")
     kcode, k = api.json("POST", "/auth/api-keys", key, {"name": "smoke"}, label="POST /auth/api-keys")
     rcode, rec = api.json("GET", "/receipts", key, label="GET /receipts")
     receipt_id = rec[0].get("receipt_id") if isinstance(rec, list) and rec else "rcpt_bench_missing"
@@ -908,7 +910,7 @@ def smoke(api, load, routes, tenants, with_leases=False):
                          label="POST /jobs (idempotent)", headers=h)
     seen["check: POST /jobs Idempotency-Key replays the same job"] = 200 if (
         c1 == c2 == 200 and isinstance(d1, dict) and isinstance(d2, dict) and d1.get("job_id") == d2.get("job_id")) else 599
-    wf_body = {"name": "smoke-idem", "jobs": [{"job_id": "a", "command": "echo a"}]}
+    wf_body = {"name": "smoke-idem", "jobs": [{"job_id": "a", "command": "echo a", "code_bundle": api.bundle(key)}]}
     w1c, w1 = api.json("POST", "/workflows", key, wf_body, label="POST /workflows (idempotent)", headers=h)
     w2c, w2 = api.json("POST", "/workflows", key, wf_body, label="POST /workflows (idempotent)", headers=h)
     seen["check: POST /workflows Idempotency-Key replays the same workflow"] = 200 if (
