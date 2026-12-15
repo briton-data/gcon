@@ -321,7 +321,9 @@ class GconClient:
         Submit a DAG of jobs as one workflow.
 
         `jobs` is a list of dicts, each shaped like:
-            {"job_id": "...", "command": "...", "depends_on": ["..."]}
+            {"job_id": "...", "command": "...", "code_bundle": "<hash>", "depends_on": ["..."]}
+        `code_bundle` is required on every job, as for submit_job: upload the code first (upload_code_bundle) and
+        send its hash; jobs may share one bundle.
         Here `job_id` is only a label for `depends_on` within this request;
         GCON mints the canonical workflow and job ids and returns the
         label -> id mapping under `"jobs"`. `workflow_id` is your own label,
@@ -334,8 +336,8 @@ class GconClient:
 
         Example:
             client.submit_workflow("wf-1", jobs=[
-                {"job_id": "fetch", "command": "python fetch.py"},
-                {"job_id": "train", "command": "python train.py",
+                {"job_id": "fetch", "command": "python fetch.py", "code_bundle": bundle},
+                {"job_id": "train", "command": "python train.py", "code_bundle": bundle,
                  "depends_on": ["fetch"]},
             ])
         """
