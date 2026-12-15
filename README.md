@@ -238,15 +238,15 @@ client.submit_job("calc-1", "python critical_calc.py", verify={"replicas": 2})
 
 # Chain jobs: "train" starts only after "fetch" succeeds
 client.submit_workflow("wf-1", jobs=[
-    {"job_id": "fetch", "command": "python fetch.py"},
-    {"job_id": "train", "command": "python train.py", "depends_on": ["fetch"]},
-])
+    {"job_id": "fetch", "command": "python fetch.py", "code_bundle": bundle},
+    {"job_id": "train", "command": "python train.py", "code_bundle": bundle, "depends_on": ["fetch"]},
+])   # every job needs code, as for submit_job: `bundle` is the hash from uploading your code (POST /code-bundles)
 
 client.cancel_job(job_id)
 client.retry_job(job_id)
 ```
 
-For a replicated job, replicas agree only if their output is identical. A disputed job still has status `completed`, so check `job["verification"]["outcome"]` (`"agreed"`, `"disputed"` or `"unavailable"`) before using the result.
+For a replicated job, replicas agree only if their printed output is identical and, for a job that runs uploaded code, the files they write are too; a worker lost mid-run is replaced on another worker (details: `docs/RECEIPTS_AND_VERIFICATION.md`). A disputed job still has status `completed`, so check `job["verification"]["outcome"]` (`"agreed"`, `"disputed"` or `"unavailable"`) before using the result.
 
 ## Plans and billing
 

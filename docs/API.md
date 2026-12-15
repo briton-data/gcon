@@ -191,6 +191,8 @@ the node isn't currently registered.
 | `GET` `PUT` `DELETE` | `/github-token` | `Submit workflows` | Check, save or delete your organization's GitHub token (write-only) |
 | `POST` | `/jobs` | `Submit workflows` | Submit a new job |
 | `POST` | `/jobs/{job_id}/cancel` | `Submit workflows` | Cancel a running job |
+| `POST` | `/workflows` | `Submit workflows` | Submit a workflow (a DAG of jobs). Every job needs `code_bundle`, as for `POST /jobs` (a hash from `POST /code-bundles`; `github` is not available in a workflow). Supports `Idempotency-Key` |
+| `GET` | `/workflows` | `View monitoring` | List workflows |
 | `GET` | `/jobs/{job_id}/outputs` | `View monitoring` | List the files a job wrote |
 | `GET` | `/jobs/{job_id}/outputs/{path}` | `View monitoring` | Download one of them |
 

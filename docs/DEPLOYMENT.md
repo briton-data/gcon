@@ -558,7 +558,9 @@ run its join command again.
 
 **Enrollment is verified TLS.** The enroll port (gRPC port + 1, opened when
 `GCON_ENROLL_TOKEN` is set; the coordinator logs a warning at startup when it is
-not, because per-organization enroll tokens are checked on that port too) serves
+not, because per-organization enroll tokens are checked on that port too; set
+`GCON_ENROLL_TOKEN_EXPIRES_AT` to an ISO 8601 date to end the shared token's own power while keeping the port
+open) serves
 server-side TLS. A worker enrolls with:
 
 1. the coordinator's CA certificate (public, not a secret), which a generated
@@ -1091,6 +1093,13 @@ find /var/lib/gcon/storage -type f -exec du -h {} \; | sort -rh | head
 - Archive old receipts/artifacts to S3
 - Increase disk allocation
 - Switch to cloud storage backend
+- Let the coordinator delete old uploaded code bundles and job output files itself: set `GCON_FILE_RETENTION_DAYS`
+  to a number of days (unset = keep everything, the default). It runs on the same timer as the database retention
+  sweep (`GCON_RETENTION_SWEEP_INTERVAL_SECONDS`, 300 s). A bundle or output folder that a queued or running job, or a
+  workflow job not yet submitted, still needs is never deleted. The receipt keeps the file names and hashes; the files
+  can no longer be downloaded, and a finished job cannot be retried once its bundle is gone (uploading the same code
+  again makes it current). A value that is not a positive number deletes nothing and is logged once. The database
+  rows (jobs, receipts) have their own, separate opt-in: `GCON_DB_RETENTION_DAYS`.
 
 ---
 

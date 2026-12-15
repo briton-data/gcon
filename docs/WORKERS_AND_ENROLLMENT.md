@@ -79,7 +79,7 @@ an organization an attested fact. A hosted-fleet worker's certificate has no OU.
 |---|---|---|---|---|
 | `org` | Staff (Administration, "Worker enrollment tokens") or `scripts/create_enroll_token.py` | The one chosen | Dashboard always sets both (defaults 72 h, 5 uses; maximums 720 h, 1000). The script leaves them unlimited unless given `--expires-in-hours` / `--max-uses`. | That organization's jobs |
 | `fleet` | Owner/Administrator (Administration, "GCON hosted fleet") | None (stored under the marker `(hosted-fleet)`, never a real org id) | Same figures and limits as above | Nobody until leased |
-| Shared `GCON_ENROLL_TOKEN` | Environment variable on the coordinator | None | Never expires, unlimited | Only jobs that have no organization (staff/dev jobs). While the shared pool is off (the default) it cannot run a customer's job at all; with the pool on, only if staff flagged it |
+| Shared `GCON_ENROLL_TOKEN` | Environment variable on the coordinator | None | Never expires unless `GCON_ENROLL_TOKEN_EXPIRES_AT` is set; unlimited | Only jobs that have no organization (staff/dev jobs). While the shared pool is off (the default) it cannot run a customer's job at all; with the pool on, only if staff flagged it |
 
 Tokens are stored as hashes. The plaintext is shown once, when created. A fleet token can never be mistaken for an
 organization's: `lookup_org_id` ignores `kind='fleet'`, and Enroll reads the kind explicitly so the marker can never
@@ -357,8 +357,13 @@ and enroll it again.
 - **A customer who claims a worker and goes idle for the idle time (60 minutes by default) loses it**, and their next
   job gets the `409` above. That is intended; the message must say so clearly. A longer idle time for small plans is a
   setting (`GCON_LEASE_IDLE_MINUTES`), not per plan today.
-- **The shared `GCON_ENROLL_TOKEN`** never expires, has no use limit and yields organization-less workers, and the
-  enroll port needs it set. Decision pending on making it opt-in/development-only.
+- **The shared `GCON_ENROLL_TOKEN`** has no use limit and yields organization-less workers, and the enroll port needs
+  it set. It never expires unless you set `GCON_ENROLL_TOKEN_EXPIRES_AT` (ISO 8601; a value with no time zone is read as
+  UTC): after that moment it enrolls nothing (the reason says to use a per-organization token, and only someone who
+  holds the token is told so; the attempt is in the enrollment audit), while the variable still opens the enroll port
+  that per-organization and fleet tokens need. A value that cannot be read switches the shared token off, because
+  the safe mistake for a credential is to stop accepting it. The startup log says when it ends, or warns that it never
+  does. Whether to make it development-only is still your decision; this gives you the means.
 - **A worker compromised during a lease exposes that customer's data from that lease.** Leases limit exposure to one
   customer at a time and make it traceable; they do not make a compromised machine safe.
 - **GPU memory** is not separately scrubbed or verified by the clean-up; it relies on the container exiting.
