@@ -42,6 +42,19 @@ class LabelClient(TestClient):
             )
             if upload.status_code == 200:   # otherwise let POST /jobs itself report the (auth, ...) problem
                 kwargs["json"] = {**kwargs["json"], "code_bundle": upload.json()["code_bundle"]}
+        # Likewise every job of a workflow needs a code_bundle.
+        if (self.attach_code_bundle and method.upper() == "POST" and str(url).split("?")[0] == "/workflows"
+                and isinstance(kwargs.get("json"), dict) and isinstance(kwargs["json"].get("jobs"), list)
+                and any(isinstance(j, dict) and "code_bundle" not in j for j in kwargs["json"]["jobs"])):
+            upload = super().request(
+                "POST", "/code-bundles", content=_tiny_bundle(),
+                headers={**(kwargs.get("headers") or {}), "Content-Type": "application/octet-stream"},
+            )
+            if upload.status_code == 200:
+                bundle = upload.json()["code_bundle"]
+                kwargs["json"] = {**kwargs["json"], "jobs": [
+                    j if not isinstance(j, dict) or "code_bundle" in j else {**j, "code_bundle": bundle}
+                    for j in kwargs["json"]["jobs"]]}
         response = super().request(method, url, *args, **kwargs)
         try:
             if method.upper() == "POST" and str(url).split("?")[0] in ("/jobs", "/workflows") \

@@ -131,3 +131,45 @@ class CiOutputTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShadowCodeTests(unittest.TestCase):
+    """GCON refuses bare commands, so a shadow copy has to carry the code the local command runs in."""
+
+    def test_the_folder_is_uploaded_and_attached_to_gcon_copy(self):
+        class WithUpload(Fake):
+            uploaded = None
+
+            def upload_code(self, data):
+                self.uploaded = data
+                return {"code_bundle": "b" * 64, "size": len(data), "files": 1}
+
+        folder = tempfile.mkdtemp()
+        with open(os.path.join(folder, "a.py"), "w") as fh:
+            fh.write("print('hi')\n")
+        f = WithUpload()
+        code, _streamed, err = go([PY, "-c", "print('hi')"], f, code=folder)
+        self.assertEqual(code, 0)
+        self.assertEqual(f.body["code_bundle"], "b" * 64)
+        self.assertTrue(f.uploaded and f.uploaded[:2] == b"PK")           # a zip
+        self.assertIn("matched", err)
+
+    def test_without_code_nothing_is_uploaded_and_the_body_is_as_before(self):
+        f = Fake()
+        go([PY, "-c", "print('hi')"], f)
+        self.assertNotIn("code_bundle", f.body)
+
+    def test_a_code_folder_that_cannot_be_bundled_never_stops_the_real_run(self):
+        f = Fake()
+        code, streamed, err = go([PY, "-c", "print('hi')"], f, code="/no/such/folder")
+        self.assertEqual(code, 0)
+        self.assertEqual(streamed, b"hi\n")
+        self.assertIn("not_comparable", err)
+
+
+class UserAgentTests(unittest.TestCase):
+    def test_the_user_agent_carries_the_real_version(self):
+        from gcon_cli import __version__
+        from gcon_cli.client import Client
+        c = Client(api_key="k", base_url="http://x")
+        self.assertEqual(c.s.headers["User-Agent"], "gcon-cli/" + __version__)
