@@ -187,6 +187,8 @@ class WorkflowEngine:
                     client_reference=job.metadata.get("client_reference"),
                     # Set by the public API on workflows it creates.
                     sandbox_required=bool(workflow.metadata.get("sandbox_required")),
+                    # The code the command runs in (a workflow stored before jobs needed code has none).
+                    code_bundle=job.metadata.get("code_bundle"),
                 )
             except NotLeaderError:
                 raise

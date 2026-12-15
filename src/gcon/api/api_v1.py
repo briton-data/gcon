@@ -721,10 +721,10 @@ def _request_fingerprint(payload) -> str:
 
 
 def _workflow_fingerprint(payload) -> str:
-    """Hash of what a workflow submission asks GCON to DO: its jobs, their commands and their dependencies. The
+    """Hash of what a workflow submission asks GCON to DO: its jobs, their commands, the code they run in and their dependencies. The
     name and the workflow_id label are only labels, so changing them does not make a retry a different request."""
     material = [
-        {"job_id": j.job_id, "command": j.command, "depends_on": list(j.depends_on)}
+        {"job_id": j.job_id, "command": j.command, "depends_on": list(j.depends_on), "code_bundle": j.code_bundle}
         for j in payload.jobs
     ]
     blob = json.dumps(material, separators=(",", ":"), default=str)
@@ -2222,6 +2222,11 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
         job_id: str
         command: str
         depends_on: List[str] = Field(default_factory=list)
+        code_bundle: Optional[str] = Field(
+            default=None,
+            description="sha256 of the zip this job's command runs in, uploaded with POST /code-bundles. Required, as "
+                        "for POST /jobs; a workflow job cannot use github. Jobs may share one bundle.",
+        )
 
     class WorkflowSubmitRequest(BaseModel):
         # Optional label, stored as the workflow's client_reference. GCON mints
@@ -2253,6 +2258,22 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
         labels = [job_in.job_id for job_in in payload.jobs]
         if len(set(labels)) != len(labels):
             raise HTTPException(status_code=400, detail="Job labels within a workflow must be unique.")
+        # As for POST /jobs, a job is a command run inside the customer's own uploaded code; a hash that is not one
+        # of THIS organization's stored bundles is refused the same way (never "exists, but it is someone else's").
+        owner_org = getattr(owner, "organization_id", None) if owner else None
+        for job_in in payload.jobs:
+            if not job_in.code_bundle:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Job '{job_in.job_id}' needs code: upload it with POST /code-bundles and send the returned "
+                           "hash as code_bundle on each job of the workflow.",
+                )
+            if not presentation.coordinator.code_store.exists(owner_org, job_in.code_bundle):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Job '{job_in.job_id}': code_bundle is not one of your uploaded bundles. "
+                           "Upload it with POST /code-bundles first.",
+                )
         client_reference = _clean_client_reference(payload.workflow_id)
         # Canonical ids are minted here, exactly as for POST /jobs: a workflow
         # can neither pick nor collide with another tenant's job or workflow id.
@@ -2272,7 +2293,8 @@ def create_api_v1_app(management, presentation, rate_limiter=None, client_ip=Non
             for job_in in payload.jobs:
                 workflow.add_job(WorkflowJob(
                     job_id=canonical[job_in.job_id], command=job_in.command,
-                    metadata={"client_reference": _clean_client_reference(job_in.job_id)},
+                    metadata={"client_reference": _clean_client_reference(job_in.job_id),
+                              "code_bundle": job_in.code_bundle},
                 ))
             for job_in in payload.jobs:
                 for parent_label in job_in.depends_on:
