@@ -20,6 +20,7 @@ from gcon.transport.local_transport import LocalTransport
 from gcon.transport.errors import NodeUnavailableError
 
 from gcon.execution.verifier import ExecutionVerifier
+from gcon.execution.replication import parse_verify_mode, MAX_REPLICA_OUTPUT_BYTES
 from gcon.cluster.code_store import CodeBundleStore, OutputStore
 from gcon.execution.artifact_registry import ArtifactRegistry
 from gcon.execution.command_check import check_command_shape, check_program_allowed
@@ -967,6 +968,12 @@ class GCONCoordinator:
         is orthogonal to `kind`/`requires`/`stages`: a "resourced" or
         "staged" job can also ask for replication. None (default)
         means today's single-node dispatch, completely unchanged.
+        By default replicas must print identical bytes. For results that
+        differ slightly between hardware, `mode` relaxes that:
+        {"replicas": 2, "atol": 1e-4} or {"replicas": 2, "mode":
+        "cosine_similarity", "threshold": 0.999} -- see
+        gcon.execution.replication.VERIFY_MODES. ("tolerance" is
+        unrelated: it only reports runtime spread.)
         Independent of HMAC signing -- each replica still gets its
         own normal signed receipt; `verify` only adds a derived
         agreement annotation on top, it never replaces or weakens the
@@ -1023,6 +1030,7 @@ class GCONCoordinator:
                     "-- replication needs at least 2 independent nodes to "
                     "compare against each other."
                 )
+            parse_verify_mode(verify)   # refuse an unusable mode/threshold/atol before anything is queued
 
         # `requires` is customer input read by the scheduler on every pass, so a
         # malformed value must be refused here, not discovered there.
@@ -3075,6 +3083,7 @@ class GCONCoordinator:
                 per_node_output_hash[node.node_id] = output_hash
                 per_node_attempt_id[node.node_id] = attempt_id
                 comparable.append({
+                    "output": result.get("stdout", ""),
                     "output_hash": output_hash,
                     "output_files_hash": self._output_files_hash(job_id, job, node.node_id),
                     "metrics": result.get("metrics", {}),
@@ -3083,7 +3092,8 @@ class GCONCoordinator:
             from gcon.execution.replication import compare_results, build_execution_proof
             verify_cfg = job.get("verify") or {}
             tolerance = verify_cfg.get("tolerance", 0.02)
-            comparison = compare_results(comparable, tolerance=tolerance)
+            mode, parameter = parse_verify_mode(verify_cfg)
+            comparison = compare_results(comparable, tolerance=tolerance, mode=mode, parameter=parameter)
             witnesses = [node.node_id for node, r, _ in successes if r.get("status") == "success"]
             execution_proof = build_execution_proof(
                 witnesses=witnesses,
@@ -3107,6 +3117,7 @@ class GCONCoordinator:
                         "witnesses": witnesses,
                         "compared_fields": comparison["compared_fields"],
                         "mismatches": comparison["mismatches"],
+                        **{k: comparison[k] for k in ("mode", "parameter", "score") if k in comparison},
                     }
 
             first_success_seen = False
@@ -3150,6 +3161,11 @@ class GCONCoordinator:
                 # Sibling to "proof", not inside it -- see replication.py's
                 # module docstring for why this is deliberately unsigned.
                 receipt["execution_proof"] = execution_proof
+                # Replicas can print different bytes (a dispute, or agreement within a tolerance), so keep
+                # what THIS one printed: it matches the hash its node signed, and can be re-compared offline.
+                stdout = result.get("stdout", "")
+                if len(stdout.encode("utf-8", errors="replace")) <= MAX_REPLICA_OUTPUT_BYTES:
+                    receipt["replica_output"] = stdout
                 receipt["trace_id"] = job.get("trace_id")
 
                 # Policy is evaluated per-replica (each node's own
@@ -5352,6 +5368,9 @@ class GCONCoordinator:
         output = None
         if stdout is not None:
             output = stdout if len(stdout) <= 8192 else stdout[:8192] + "... (truncated)"
+        # A replica carries its own output (see _run_replicated_job);
+        # the job's output is only the primary replica's.
+        output = receipt.get("replica_output", output)
 
         # For a verify-tagged job, every replica's own independently-
         # signed receipt lives in self.replica_receipts (see
@@ -5468,6 +5487,9 @@ class GCONCoordinator:
                 {
                     "verified": worker_attestation_valid,
                     "verification_message": worker_attestation_message,
+                    # Exactly what the node signed. Without it the signature below cannot be
+                    # re-checked by anyone holding only the receipt (gcon-verify).
+                    "payload": (receipt.get("worker_attestation") or {}).get("payload"),
                     "node_id": (receipt.get("worker_attestation") or {}).get("payload", {}).get("node_id"),
                     "job_spec_hash": (receipt.get("worker_attestation") or {}).get("payload", {}).get("job_spec_hash"),
                     "attempt_id": (receipt.get("worker_attestation") or {}).get("payload", {}).get("attempt_id"),

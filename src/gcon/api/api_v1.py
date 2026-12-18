@@ -320,7 +320,9 @@ class JobSubmitRequest(BaseModel):
         description=(
             "Dispatches this job to N independently-selected idle nodes "
             "instead of one, and compares their results for agreement -- "
-            "e.g. {\"replicas\": 2, \"tolerance\": 0.02}. Orthogonal to "
+            "e.g. {\"replicas\": 2}. Printed output must be identical unless you set a tolerance for "
+            "hardware float differences: {\"replicas\": 2, \"atol\": 1e-4} or {\"replicas\": 2, "
+            "\"mode\": \"cosine_similarity\", \"threshold\": 0.999}. Orthogonal to "
             "`kind`/`requires`/`stages`: a 'resourced' or 'staged' job "
             "can also ask for replication. Each replica still gets its "
             "own independently-signed receipt; this only adds a derived "

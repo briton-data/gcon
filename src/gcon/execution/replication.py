@@ -38,11 +38,114 @@ ExecutionVerifier's contract; keeping it a separate, unsigned,
 independently-reproducible annotation avoids that.
 """
 
-from typing import Any, Dict, List, Optional
+import math
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+# How the printed output of two replicas is compared (verify["mode"]).
+#   exact              -- byte-identical output (the default, and the only behaviour before this).
+#   atol               -- same text, and every non-integer number within `atol` of its counterpart.
+#   cosine_similarity  -- same text, and the non-integer numbers, read in order as one vector, have a
+#                         cosine similarity of at least `threshold`.
+# In both tolerant modes the text around the numbers and every integer (class ids, token ids, counts)
+# must still be identical. gcon-sdk's gcon_sdk/compare.py applies the same rules offline; the two are
+# held together by tests/execution/compare_vectors.json.
+VERIFY_MODES = ("exact", "atol", "cosine_similarity")
+DEFAULT_COSINE_THRESHOLD = 0.999
+
+# A replica's full output is kept on its receipt up to this size, so the comparison can be redone
+# offline against the hash the node signed.
+MAX_REPLICA_OUTPUT_BYTES = 256 * 1024
+
+_NUMBER = re.compile(
+    r"(?<![\w.])([-+]?(?:(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?|(?:nan|inf(?:inity)?)\b))(?![\w.])",
+    re.IGNORECASE,
+)
+_INTEGER = re.compile(r"[-+]?\d+")
+_TRUNCATED = "\n[output truncated: "
+
+
+def _finite_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def parse_verify_mode(verify: Dict[str, Any]) -> Tuple[str, Optional[float]]:
+    """(mode, parameter) from a `verify` dict; ValueError if it is not usable.
+
+    `{"atol": 1e-4}` alone means mode "atol". The parameter is the atol or the cosine threshold,
+    None for "exact".
+    """
+    mode = verify.get("mode")
+    if mode is None:
+        mode = "atol" if "atol" in verify else "exact"
+    if mode not in VERIFY_MODES:
+        raise ValueError(f"verify.mode must be one of {', '.join(VERIFY_MODES)} (got {mode!r}).")
+    if "atol" in verify and mode != "atol":
+        raise ValueError("verify.atol only applies to mode 'atol'.")
+    if "threshold" in verify and mode != "cosine_similarity":
+        raise ValueError("verify.threshold only applies to mode 'cosine_similarity'.")
+    if mode == "atol":
+        atol = verify.get("atol")
+        if not _finite_number(atol) or atol <= 0:
+            raise ValueError(f"verify.atol must be a number greater than 0 (got {atol!r}).")
+        return mode, float(atol)
+    if mode == "cosine_similarity":
+        threshold = verify.get("threshold", DEFAULT_COSINE_THRESHOLD)
+        if not _finite_number(threshold) or not 0 < threshold <= 1:
+            raise ValueError(f"verify.threshold must be greater than 0 and at most 1 (got {threshold!r}).")
+        return mode, float(threshold)
+    return mode, None
+
+
+def compare_outputs(a: str, b: str, mode: str, parameter: float) -> Tuple[bool, Optional[float], str]:
+    """Compare two outputs under a tolerant mode: (matches, score, reason).
+
+    score is the largest absolute difference (atol) or the cosine similarity; None when the
+    outputs could not be compared numerically at all.
+    """
+    if _TRUNCATED in a or _TRUNCATED in b:
+        return False, None, "output was truncated, so it cannot be compared in full"
+    # re.split with one capture group: text at even positions, numbers at odd ones.
+    parts_a, parts_b = _NUMBER.split(a), _NUMBER.split(b)
+    if len(parts_a) != len(parts_b) or parts_a[::2] != parts_b[::2]:
+        return False, None, "the text around the numbers differs"
+
+    xs: List[float] = []
+    ys: List[float] = []
+    for x, y in zip(parts_a[1::2], parts_b[1::2]):
+        if _INTEGER.fullmatch(x) and _INTEGER.fullmatch(y):
+            if x.lstrip("+") != y.lstrip("+"):
+                return False, None, f"integer values differ: {x} and {y}"
+            continue
+        fx, fy = float(x), float(y)
+        if not (math.isfinite(fx) and math.isfinite(fy)):
+            return False, None, f"non-finite value in the output: {x} and {y}"
+        xs.append(fx)
+        ys.append(fy)
+
+    if mode == "atol":
+        worst = max((abs(x - y) for x, y in zip(xs, ys)), default=0.0)
+        if worst > parameter:
+            return False, worst, f"largest difference {worst:.6g} exceeds atol {parameter:g}"
+        return True, worst, ""
+
+    # The cosine of one-element vectors is 1 for any two values of the same sign, so it proves nothing.
+    if len(xs) < 2:
+        return False, None, "cosine_similarity needs at least 2 non-integer numbers; use atol for scalars"
+    norm_x, norm_y = math.hypot(*xs), math.hypot(*ys)
+    if norm_x == 0 or norm_y == 0:
+        if norm_x == norm_y:
+            return True, 1.0, ""
+        return False, None, "one output is all zeros and the other is not"
+    cosine = max(-1.0, min(1.0, math.fsum((x / norm_x) * (y / norm_y) for x, y in zip(xs, ys))))
+    if cosine < parameter:
+        return False, cosine, f"cosine similarity {cosine:.6f} is below the threshold {parameter:g}"
+    return True, cosine, ""
+
 
 DEFAULT_TOLERANCE = 0.02  # 2% relative tolerance on comparable numeric fields
 
-# output_hash must match exactly across replicas if every replica
+# In the default "exact" mode output_hash must match exactly across replicas if every replica
 # reported one (it's the same hash_data(stdout) computation
 # GCONCoordinator already does for the primary receipt) -- any
 # deviation here means the replicas produced genuinely different
@@ -69,6 +172,8 @@ _TOLERANT_METRIC_FIELDS = ("runtime_seconds",)
 def compare_results(
     results: List[Dict[str, Any]],
     tolerance: float = DEFAULT_TOLERANCE,
+    mode: str = "exact",
+    parameter: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Compare N replicas' execution results for agreement.
@@ -87,6 +192,11 @@ def compare_results(
             single-node path already computes).
         tolerance: relative spread (0.02 == 2%) beyond which a metric
             is listed in "metric_outliers". Informational only.
+        mode / parameter: see VERIFY_MODES and parse_verify_mode. In a
+            tolerant mode each result also carries "output" (the printed
+            text), every pair of replicas must match under the mode, and
+            the returned dict gains "mode", "parameter" and "score" (the
+            worst score over all pairs). output_files_hash stays strict.
 
     Returns:
         {
@@ -121,7 +231,32 @@ def compare_results(
     compared_fields: List[str] = []
     mismatches: List[Dict[str, Any]] = []
 
-    for field in _STRICT_FIELDS:
+    tolerant: Dict[str, Any] = {}
+    strict_fields = _STRICT_FIELDS
+    if mode != "exact":
+        strict_fields = tuple(f for f in _STRICT_FIELDS if f != "output_hash")
+        compared_fields.append("output")
+        scores: List[float] = []
+        reason = ""
+        for i, first in enumerate(results):
+            for second in results[i + 1:]:
+                if first.get("output") is None or second.get("output") is None:
+                    ok, score, why = False, None, "a replica reported no output"
+                elif first["output"] == second["output"]:
+                    continue
+                else:
+                    ok, score, why = compare_outputs(first["output"], second["output"], mode, parameter)
+                if score is not None:
+                    scores.append(score)
+                if not ok and not reason:
+                    reason = why
+        if reason:
+            mismatches.append({"field": "output", "values": [r.get("output_hash") for r in results],
+                               "reason": reason})
+        worst = (min(scores) if mode == "cosine_similarity" else max(scores)) if scores else None
+        tolerant = {"mode": mode, "parameter": parameter, "score": worst}
+
+    for field in strict_fields:
         values = [r.get(field) for r in results]
         if any(v is None for v in values):
             continue
@@ -177,6 +312,7 @@ def compare_results(
         "max_deviation": max_deviation,
         "mismatches": mismatches,
         "metric_outliers": metric_outliers,
+        **tolerant,
     }
 
 
@@ -200,4 +336,6 @@ def build_execution_proof(
         "compared_fields": comparison["compared_fields"],
         "max_deviation": comparison["max_deviation"],
         "mismatches": comparison["mismatches"],
+        # Only for a tolerant mode, so an exact-match proof is unchanged.
+        **{k: comparison[k] for k in ("mode", "parameter", "score") if k in comparison},
     }
