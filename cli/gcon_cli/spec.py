@@ -117,6 +117,10 @@ def build_payload(spec):
             if not 0 < tol <= 1:
                 raise SpecError("verify.tolerance must be greater than 0 and at most 1.")
             body["verify"]["tolerance"] = tol
+        # Output comparison for hardware float differences; the server validates the values.
+        for key in ("mode", "threshold", "atol"):
+            if key in ver:
+                body["verify"][key] = ver[key] if key == "mode" else _num(ver[key], f"verify.{key}")
 
     if spec.get("callback_url") is not None:
         url = spec["callback_url"]
