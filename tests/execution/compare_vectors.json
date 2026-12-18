@@ -1,0 +1,130 @@
+[
+ {
+  "name": "identical",
+  "a": "0.5 0.25\n",
+  "b": "0.5 0.25\n",
+  "mode": "atol",
+  "parameter": 0.0001,
+  "matches": true
+ },
+ {
+  "name": "float noise within atol",
+  "a": "[0.12345678, -2.5]\n",
+  "b": "[0.12345681, -2.5000001]\n",
+  "mode": "atol",
+  "parameter": 0.0001,
+  "matches": true
+ },
+ {
+  "name": "beyond atol",
+  "a": "acc 0.91",
+  "b": "acc 0.93",
+  "mode": "atol",
+  "parameter": 0.0001,
+  "matches": false
+ },
+ {
+  "name": "scientific notation",
+  "a": "loss 1.0e-3",
+  "b": "loss 0.0010000001",
+  "mode": "atol",
+  "parameter": 1e-06,
+  "matches": true
+ },
+ {
+  "name": "different label",
+  "a": "cat 0.9",
+  "b": "dog 0.9",
+  "mode": "atol",
+  "parameter": 0.0001,
+  "matches": false
+ },
+ {
+  "name": "different count of numbers",
+  "a": "[0.1, 0.2]",
+  "b": "[0.1]",
+  "mode": "atol",
+  "parameter": 0.0001,
+  "matches": false
+ },
+ {
+  "name": "integers must be identical",
+  "a": "id 50000 p 0.5",
+  "b": "id 50001 p 0.5",
+  "mode": "atol",
+  "parameter": 10.0,
+  "matches": false
+ },
+ {
+  "name": "nan is never agreement",
+  "a": "x nan y 0.1",
+  "b": "x nan y 0.2",
+  "mode": "atol",
+  "parameter": 1.0,
+  "matches": false
+ },
+ {
+  "name": "inf against finite",
+  "a": "x inf",
+  "b": "x 1.0",
+  "mode": "atol",
+  "parameter": 1.0,
+  "matches": false
+ },
+ {
+  "name": "truncated",
+  "a": "1.0\n[output truncated: 5 of 9 bytes dropped]",
+  "b": "1.1\n[output truncated: 5 of 9 bytes dropped]",
+  "mode": "atol",
+  "parameter": 1.0,
+  "matches": false
+ },
+ {
+  "name": "digits inside a name are text",
+  "a": "cuda0 0.5",
+  "b": "cuda1 0.5",
+  "mode": "atol",
+  "parameter": 10.0,
+  "matches": false
+ },
+ {
+  "name": "cosine close",
+  "a": "[0.6, 0.8]",
+  "b": "[0.6000001, 0.7999999]",
+  "mode": "cosine_similarity",
+  "parameter": 0.999,
+  "matches": true
+ },
+ {
+  "name": "cosine far",
+  "a": "[1.0, 0.0]",
+  "b": "[0.0, 1.0]",
+  "mode": "cosine_similarity",
+  "parameter": 0.999,
+  "matches": false
+ },
+ {
+  "name": "cosine of a scalar proves nothing",
+  "a": "score 0.91",
+  "b": "score 0.12",
+  "mode": "cosine_similarity",
+  "parameter": 0.999,
+  "matches": false
+ },
+ {
+  "name": "large integer does not mask floats",
+  "a": "id 1000000 [1.0, 0.0]",
+  "b": "id 1000000 [0.0, 1.0]",
+  "mode": "cosine_similarity",
+  "parameter": 0.999,
+  "matches": false
+ },
+ {
+  "name": "cosine zero against nonzero",
+  "a": "[0.0, 0.0]",
+  "b": "[0.1, 0.0]",
+  "mode": "cosine_similarity",
+  "parameter": 0.999,
+  "matches": false
+ }
+]
