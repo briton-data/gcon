@@ -101,7 +101,7 @@ curl -X POST $GCON_URL/api/v1/code-bundles \
 curl -X POST $GCON_URL/api/v1/jobs \
   -H "Authorization: Bearer $GCON_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"client_reference":"hello-1","command":"python main.py","code_bundle":"<hash>"}'
+  -d '{"client_reference":"hello-1","command":"python eval.py","code_bundle":"<hash>"}'
 ```
 
 The command runs in `/work`, where your code was unpacked. Files it writes to `/gcon_io/outputs` come back with the receipt (`GET /jobs/<job_id>/outputs`).
@@ -134,7 +134,7 @@ client = GconClient(api_key="gcon_...", base_url="<your GCON service URL>")
 client.request_workers(1)  # once: lease a GCON-hosted worker
 
 bundle = client.upload_code_bundle("code.zip")  # your code, zipped
-submitted = client.submit_job("hello-1", "python main.py", code_bundle=bundle["code_bundle"])  # "hello-1" is your own label
+submitted = client.submit_job("hello-1", "python eval.py", code_bundle=bundle["code_bundle"])  # "hello-1" is your own label
 job = client.get_job(submitted["job_id"])
 print(job["status"], job["output"])
 
@@ -150,9 +150,9 @@ pip install -e cli/
 export GCON_API_KEY="gcon_..."
 export GCON_URL="<your GCON service URL>"
 
-gcon run --code . --dry-run -- python main.py   # show what would be submitted, sends nothing
-gcon run --code . -- python main.py             # upload this folder, submit, wait, print the receipt
-gcon run --code . --out results -- python main.py   # also download the files the job wrote
+gcon run --code . --dry-run -- python eval.py   # show what would be submitted, sends nothing
+gcon run --code . -- python eval.py             # upload this folder, submit, wait, print the receipt
+gcon run --code . --out results -- python eval.py   # also download the files the job wrote
 gcon receipt <job_id>
 ```
 
@@ -233,8 +233,8 @@ Act on a result only when `receipt["assurance"]["level"]` is `"verified"`.
 client.submit_job("train-1", "python train.py",
                   kind="resourced", requires={"gpu": True, "min_vram_gb": 12})
 
-# Run on 2 machines and compare results
-client.submit_job("calc-1", "python critical_calc.py", verify={"replicas": 2})
+# Run on 2 machines and compare results (more on tolerances below)
+client.submit_job("eval-1", "python eval.py", code_bundle=bundle, verify={"replicas": 2, "atol": 1e-4})
 
 # Chain jobs: "train" starts only after "fetch" succeeds
 client.submit_workflow("wf-1", jobs=[
@@ -246,7 +246,30 @@ client.cancel_job(job_id)
 client.retry_job(job_id)
 ```
 
-For a replicated job, replicas agree only if their printed output is identical and, for a job that runs uploaded code, the files they write are too; a worker lost mid-run is replaced on another worker (details: `docs/RECEIPTS_AND_VERIFICATION.md`). A disputed job still has status `completed`, so check `job["verification"]["outcome"]` (`"agreed"`, `"disputed"` or `"unavailable"`) before using the result.
+For a replicated job, replicas agree only if their printed output is identical (or within the tolerance you set) and, for a job that runs uploaded code, the files they write are too; a worker lost mid-run is replaced on another worker (details: `docs/RECEIPTS_AND_VERIFICATION.md`). A disputed job still has status `completed`, so check `job["verification"]["outcome"]` (`"agreed"`, `"disputed"` or `"unavailable"`) before using the result.
+
+## Run it on two machines and compare (AI and GPU work)
+
+The same model can print slightly different numbers on different chips, and a bad GPU, a driver bug or a framework change looks exactly the same. Run the job on 2 workers and let GCON compare, with a tolerance that fits floating-point noise:
+
+```python
+code = client.upload_code_bundle("code.zip")["code_bundle"]
+
+# Release gate: is the new model's score real, or one lucky machine?
+client.submit_job("release-gate", "python eval.py", code_bundle=code,
+                  kind="resourced", requires={"gpu": True},
+                  verify={"replicas": 2, "atol": 1e-4})
+
+# Embeddings after a driver or framework upgrade: same direction, not necessarily the same bits
+client.submit_job("embed-check", "python embed.py", code_bundle=code,
+                  kind="resourced", requires={"gpu": True},
+                  verify={"replicas": 2, "mode": "cosine_similarity", "threshold": 0.999})
+```
+
+- `atol`: every non-integer number must be within that distance of its twin. `cosine_similarity`: all non-integer numbers, read in order as one vector, must reach the threshold (default 0.999). Cosine ignores overall scale and can hide one badly wrong value in a long vector, so use `atol` when each value matters.
+- Print only results to standard output, ideally with `json.dumps`. The text around the numbers and every integer (class ids, token ids, counts) must still be identical, so keep device names, timings and logs out of it (standard error is not compared). `NaN` or `inf` is always a dispute.
+- Without a tolerance, replicas must match exactly. The verdict is on the job (`job["verification"]`) and in the receipt (`assurance`). Files a job writes are still compared byte for byte.
+- GCON runs the replicas on any 2 free workers that meet `requires`. It does not choose different chip makers for you.
 
 ## Plans and billing
 

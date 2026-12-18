@@ -33,7 +33,8 @@ print(client.get_health())
 
 # Submit and track a job. GCON generates the job's id and returns it; the
 # first argument is only your own label (stored as `client_reference`).
-job = client.submit_job("job-42", "python train.py")
+code = client.upload_code_bundle("code.zip")["code_bundle"]   # every job needs code (or github=...)
+job = client.submit_job("job-42", "python train.py", code_bundle=code)
 print(client.get_job(job["job_id"]))
 print(client.list_jobs(client_reference="job-42"))   # find jobs by your label
 
@@ -56,8 +57,15 @@ client.submit_job("job-staged-1", "python long_pipeline.py",
                    kind="staged", stages={"expected": 5})
 
 # Replicated/verified jobs (runs on N independent nodes, compares results)
-client.submit_job("job-verified-1", "python critical_calc.py",
+# (`tolerance` only reports runtime spread; it does not change what must match)
+client.submit_job("job-verified-1", "python eval.py", code_bundle=code,
                    verify={"replicas": 2, "tolerance": 0.02})
+
+# Accept float noise between chips: atol, or cosine similarity of the numbers
+client.submit_job("job-verified-2", "python eval.py", code_bundle=code,
+                   verify={"replicas": 2, "atol": 1e-4})
+client.submit_job("job-verified-3", "python embed.py", code_bundle=code,
+                   verify={"replicas": 2, "mode": "cosine_similarity", "threshold": 0.999})
 
 # Cancel it
 client.cancel_job(job["job_id"])

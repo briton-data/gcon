@@ -288,16 +288,11 @@ separate upload step.
   signed with your organization's callback signing secret (see
   [Callback signing secret](#callback-signing-secret) below).
 
-**Not exposed here:** `verify` (replicated-execution verification —
-dispatch to N nodes, compare results — see `docs/ARCHITECTURE.md`'s
-Already Built section) is a real, working parameter on
-`GCONCoordinator.submit_job()` at the Python level, but
-`JobSubmitRequest` doesn't have a matching field yet. A `POST /jobs` call
-today cannot request replicated verification — only direct
-`coordinator.submit_job(..., verify={...})` calls can. This is a real
-gap in the public API surface, not a deliberate design choice; worth
-knowing if you're building against `/api/v1` expecting parity with the
-Python API.
+- `verify`: run on N workers and compare, e.g. `{"replicas": 2}`. Output
+  must be identical unless you add `"atol": 1e-4`, or `"mode":
+  "cosine_similarity", "threshold": 0.999`. See
+  [RECEIPTS_AND_VERIFICATION.md](RECEIPTS_AND_VERIFICATION.md). An unknown
+  mode or an out-of-range value is refused with 400.
 
 **Response:**
 ```json
@@ -530,8 +525,7 @@ round-trip.
 
 This is the summary list only. Detail fields that exist on a receipt —
 `attested_node_id` (mTLS-verified node identity, if any), the full signed
-`proof`, and (for `verify=`-tagged jobs, Python-API-only today — see
-`POST /jobs` above) `execution_proof`/`replicas` — are not included here
+`proof`, and (for `verify=`-tagged jobs) `execution_proof`/`replicas` — are not included here
 and have no dedicated public-API route to fetch them by id (see the note
 at the top of this section). They're only reachable today via the
 dashboard's session-authenticated Receipt Inspector, or by calling
